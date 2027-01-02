@@ -1,12 +1,48 @@
 // modules/renderer/contentProcessor.js
+import * as cssTree from '../../node_modules/css-tree/dist/csstree.esm.js';
+import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
+import { createMathRenderer } from './mathRenderer.js';
+import { replaceInlineDollarMath } from './inlineDollarMath.js';
+import { linkProseUrls } from './proseLinks.js';
+import {
+    scopeRootAwareSelector,
+    hasExplicitThemeSelectors,
+    buildLightThemeOverrides,
+} from './htmlThemeAdapter.js';
 
+/** Creates one rendered-content interaction owner for one MessageRenderer instance. */
+export function createContentProcessor() {
 let mainRefs = {};
+let mathRenderer = createMathRenderer();
+
+function scheduleOwnedTimeout(owner, callback, delay) {
+    if (!owner) return setTimeout(callback, delay);
+    if (!owner._vcpOwnedTimeouts) owner._vcpOwnedTimeouts = new Set();
+    owner.setAttribute?.('data-vcp-has-timeout', 'true');
+    const timerId = setTimeout(() => {
+        owner._vcpOwnedTimeouts?.delete(timerId);
+        if (!owner._vcpOwnedTimeouts?.size) owner.removeAttribute?.('data-vcp-has-timeout');
+        callback();
+    }, delay);
+    owner._vcpOwnedTimeouts.add(timerId);
+    return timerId;
+}
+
+function clearOwnedTimeouts(owner) {
+    if (!owner?._vcpOwnedTimeouts) return;
+    for (const timerId of owner._vcpOwnedTimeouts) clearTimeout(timerId);
+    owner._vcpOwnedTimeouts.clear();
+    delete owner._vcpOwnedTimeouts;
+    owner.removeAttribute?.('data-vcp-has-timeout');
+}
 
 /**
  * Initializes the content processor with necessary references.
  * @param {object} refs - References to main modules and utilities.
  */
 function initializeContentProcessor(refs) {
+    mathRenderer.dispose();
+    mathRenderer = createMathRenderer();
     mainRefs = refs;
 }
 
@@ -26,18 +62,129 @@ function escapeHtml(text) {
 }
 
 /**
- * 处理「始」和「末」之间的内容，将其视为纯文本并转义。
+ * 处理「始」/「末」与「始ESCAPE」/「末ESCAPE」之间的内容，将其视为纯文本并转义。
  * 支持流式传输中未闭合的情况。
  * @param {string} text 输入文本
  * @returns {string} 处理后的文本
  */
 function processStartEndMarkers(text) {
-    if (typeof text !== 'string' || !text.includes('「始」')) return text;
-    
-    // 使用非贪婪匹配，同时支持匹配到字符串末尾（处理流式传输中未闭合的情况）
-    return text.replace(/「始」([\s\S]*?)(「末」|$)/g, (match, content, end) => {
-        return `「始」${escapeHtml(content)}${end}`;
-    });
+    if (typeof text !== 'string' || (!text.includes('始') && !text.includes('{') && !text.includes('「'))) {
+        return text;
+    }
+
+    const isLikelyLiteralMention = (source, markerIndex, marker) => {
+        const prevChar = markerIndex > 0 ? source[markerIndex - 1] : '';
+        const nextChar = source[markerIndex + marker.length] || '';
+
+        // 跳过正文中“提到语法名”的场景，例如：
+        // [「始ESCAPE」]、`「始」`、"「始ESCAPE」"
+        if (['[', '【', '(', '（', '`', '"', "'", '“', '‘'].includes(prevChar)) {
+            return true;
+        }
+        if ([']', '】', ')', '）', '`', '"', "'", '”', '’'].includes(nextChar)) {
+            return true;
+        }
+
+        return false;
+    };
+
+    // 1. 识别并保护 ESCAPE 区域
+    const escapeStartRegex = /([「{]始[Ee][Ss][Cc][Aa][Pp][Ee][」}])/gi;
+    const escapeEndRegex = /([「{]末[Ee][Ss][Cc][Aa][Pp][Ee][」}])/gi;
+
+    const escapeBlocks = [];
+    let processedText = text;
+    let searchCursor = 0;
+
+    while (true) {
+        escapeStartRegex.lastIndex = searchCursor;
+        const startMatch = escapeStartRegex.exec(processedText);
+        if (!startMatch) break;
+
+        const startIdx = startMatch.index;
+        const startMarker = startMatch[0];
+
+        if (isLikelyLiteralMention(processedText, startIdx, startMarker)) {
+            searchCursor = startIdx + startMarker.length;
+            continue;
+        }
+
+        const contentStart = startIdx + startMarker.length;
+        escapeEndRegex.lastIndex = contentStart;
+        const endMatch = escapeEndRegex.exec(processedText);
+
+        let endIdx;
+        let endMarker = '';
+        if (!endMatch) {
+            // 未闭合的 ESCAPE 区域（流式传输场景）
+            endIdx = processedText.length;
+        } else {
+            endIdx = endMatch.index;
+            endMarker = endMatch[0];
+        }
+
+        const rawContent = processedText.slice(contentStart, endIdx);
+        const placeholder = `___VCP_ESCAPE_BLOCK_PLACEHOLDER_${escapeBlocks.length}___`;
+
+        escapeBlocks.push({
+            placeholder,
+            startMarker,
+            endMarker,
+            rawContent
+        });
+
+        // 用占位符替换整个 ESCAPE 区域
+        processedText = processedText.slice(0, startIdx) + placeholder + processedText.slice(endIdx + endMarker.length);
+        searchCursor = startIdx + placeholder.length;
+    }
+
+    // 2. 处理普通的「始」「末」区域
+    const normalStartRegex = /([「{]始[」}])/g;
+    const normalEndRegex = /([「{]末[」}])/g;
+    let normalCursor = 0;
+
+    while (normalCursor < processedText.length) {
+        normalStartRegex.lastIndex = normalCursor;
+        const startMatch = normalStartRegex.exec(processedText);
+        if (!startMatch) break;
+
+        const startIdx = startMatch.index;
+        const startMarker = startMatch[0];
+
+        if (isLikelyLiteralMention(processedText, startIdx, startMarker)) {
+            normalCursor = startIdx + startMarker.length;
+            continue;
+        }
+
+        const contentStart = startIdx + startMarker.length;
+        normalEndRegex.lastIndex = contentStart;
+        const endMatch = normalEndRegex.exec(processedText);
+
+        if (!endMatch) {
+            // 未闭合的普通区域
+            const content = processedText.slice(contentStart);
+            processedText = processedText.slice(0, startIdx) + startMarker + escapeHtml(content);
+            break;
+        }
+
+        const endIdx = endMatch.index;
+        const endMarker = endMatch[0];
+        const content = processedText.slice(contentStart, endIdx);
+
+        const processedContent = startMarker + escapeHtml(content) + endMarker;
+        processedText = processedText.slice(0, startIdx) + processedContent + processedText.slice(endIdx + endMarker.length);
+        normalCursor = startIdx + processedContent.length;
+    }
+
+    // 3. 恢复并转义 ESCAPE 区域
+    for (let i = 0; i < escapeBlocks.length; i++) {
+        const block = escapeBlocks[i];
+        // ESCAPE 区域内部的内容直接进行 HTML 转义
+        const escapedContent = block.startMarker + escapeHtml(block.rawContent) + block.endMarker;
+        processedText = processedText.split(block.placeholder).join(escapedContent);
+    }
+
+    return processedText;
 }
 
 /**
@@ -47,26 +194,11 @@ function processStartEndMarkers(text) {
  */
 function ensureNewlineAfterCodeBlock(text) {
     if (typeof text !== 'string') return text;
-    // Replace ``` (possibly with leading spaces) not followed by \n or \r\n with the same ``` (and spaces) followed by \n
-    return text.replace(/^(\s*```)(?![\r\n])/gm, '$1\n');
+    // 仅当代码围栏标记后在同一行紧随实际代码内容时，才将代码移至下一行（如 ```html <div>）
+    // 绝不能在 ``` 与语言标记之间（如 ```html）插入多余换行，避免围栏被切断
+    return text.replace(/^([ \t]{0,3}(?:`{3,}|~{3,})[^\S\r\n]*\w*)[^\S\r\n]+(\S.*)$/gm, '$1\n$2');
 }
 
-/**
- * Ensures that a tilde (~) is followed by a space, to prevent accidental strikethrough.
- * It avoids doing this for tildes inside URLs or file paths.
- * @param {string} text The input string.
- * @returns {string} The processed string with spaces after tildes where they were missing.
- */
-function ensureSpaceAfterTilde(text) {
-    if (typeof text !== 'string') return text;
-    // Replace a tilde `~` with `~ ` to prevent it from being interpreted as a strikethrough marker.
-    // This should not affect tildes in URLs (e.g., `.../~user/`) or code (e.g., `var_~a`).
-    // The regex matches a tilde if it's:
-    // 1. At the start of the string (`^`).
-    // 2. Preceded by a character that is NOT a word character (`\w`), path separator (`/`, `\`), or equals sign (`=`).
-    // It also ensures it's not already followed by a space or another tilde `(?![\s~])`.
-    return text.replace(/(^|[^\w/\\=])~(?![\s~])/g, '$1~ ');
-}
 
 /**
  * Removes leading whitespace from lines starting with ``` (code block markers).
@@ -76,20 +208,18 @@ function ensureSpaceAfterTilde(text) {
  */
 function removeIndentationFromCodeBlockMarkers(text) {
     if (typeof text !== 'string') return text;
-    // Only remove indentation from the opening and closing fence markers
-    // Do NOT touch the content between them
+    // Only remove indentation from the opening and closing fence markers.
+    // Do not touch any other line; this helper does not need to track fence state.
     const lines = text.split('\n');
-    let inCodeBlock = false;
-    
+
     return lines.map(line => {
         const trimmedLine = line.trim();
-        
+
         // Check if this is a fence marker
         if (trimmedLine.startsWith('```')) {
-            inCodeBlock = !inCodeBlock;
             return trimmedLine; // Remove indentation from fence markers
         }
-        
+
         // Keep original formatting for code content
         return line;
     }).join('\n');
@@ -112,18 +242,74 @@ function removeSpeakerTags(text) {
 }
 
 /**
-* Ensures there is a separator between an <img> tag and a subsequent code block fence (```).
-* This prevents the markdown parser from failing to recognize the code block.
-* It inserts a double newline and an HTML comment. The comment acts as a "hard" separator
-* for the markdown parser, forcing it to reset its state after the raw HTML img tag.
-* @param {string} text The input string.
-* @returns {string} The processed string.
-*/
+ * Ensures a standalone raw HTML <img> line has a blank-line boundary before
+ * subsequent Markdown. CommonMark keeps a type-6 raw HTML block open until a
+ * blank line; without this boundary, following backticks, lists and emphasis
+ * are treated as raw HTML text instead of Markdown.
+ *
+ * Fenced code domains are left byte-for-byte unchanged. Existing blank lines
+ * are preserved without adding another one.
+ * @param {string} text The input string.
+ * @returns {string} The processed string.
+ */
+function ensureBlankLineAfterStandaloneImageTag(text, options = {}) {
+    if (typeof text !== 'string'
+        || (!options.normalizeFenceMarkers && !/<img\b/i.test(text))) return text;
+
+    const lines = text.split('\n');
+    const result = [];
+    let activeFence = null;
+
+    for (let index = 0; index < lines.length; index++) {
+        const sourceLine = lines[index];
+        const line = options.normalizeFenceMarkers && sourceLine.trim().startsWith('```')
+            ? sourceLine.trim() : sourceLine;
+        const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+
+        if (fenceMatch) {
+            const marker = fenceMatch[1];
+            const trailingText = fenceMatch[2] || '';
+            if (!activeFence) {
+                activeFence = { char: marker[0], length: marker.length };
+            } else if (
+                marker[0] === activeFence.char
+                && marker.length >= activeFence.length
+                && trailingText.trim() === ''
+            ) {
+                activeFence = null;
+            }
+            result.push(line);
+            continue;
+        }
+
+        result.push(line);
+
+        if (
+            !activeFence
+            && /^[ \t]*<img\b(?:[^>"']|"[^"]*"|'[^']*')*\/?>[ \t]*\r?$/i.test(line)
+            && index + 1 < lines.length
+            && lines[index + 1].trim() !== ''
+        ) {
+            result.push('');
+        }
+    }
+
+    return result.join('\n');
+}
+
+/**
+ * Preserves the legacy hard separator before a code fence, while also closing
+ * standalone image raw-HTML blocks before ordinary Markdown.
+ * @param {string} text The input string.
+ * @returns {string} The processed string.
+ */
 function ensureSeparatorBetweenImgAndCode(text) {
     if (typeof text !== 'string') return text;
-    // Looks for an <img> tag, optional whitespace, and then a ```.
-    // Inserts a double newline and an HTML comment.
-    return text.replace(/(<img[^>]+>)\s*(```)/g, '$1\n\n<!-- VCP-Renderer-Separator -->\n\n$2');
+    const normalizedText = ensureBlankLineAfterStandaloneImageTag(text);
+    return normalizedText.replace(
+        /(<img[^>]+>)\s*(```)/g,
+        '$1\n\n<!-- VCP-Renderer-Separator -->\n\n$2'
+    );
 }
 
 
@@ -141,8 +327,12 @@ function deIndentToolRequestBlocks(text) {
     let inToolBlock = false;
 
     return lines.map(line => {
-        const isStart = line.includes('<<<[TOOL_REQUEST]>>>');
-        const isEnd = line.includes('<<<[END_TOOL_REQUEST]>>>');
+        // 🟢 加固：排除被反引号包裹的占位符（如 `<<<[TOOL_REQUEST]>>>`）
+        const isBacktickWrapped = /`[^`]*<<<\[TOOL_REQUEST\]>>>[^`]*`/.test(line) ||
+                                   /`[^`]*<<<\[END_TOOL_REQUEST\]>>>[^`]*`/.test(line);
+
+        const isStart = !isBacktickWrapped && line.includes('<<<[TOOL_REQUEST]>>>');
+        const isEnd = !isBacktickWrapped && line.includes('<<<[END_TOOL_REQUEST]>>>');
 
         let needsTrim = false;
         // If a line contains the start marker, we begin trimming.
@@ -173,8 +363,8 @@ function deIndentToolRequestBlocks(text) {
  * @returns {string|null} The extracted tool name or null.
  */
 function extractVcpToolName(toolContent) {
-    const match = toolContent.match(/tool_name:\s*「始」([^「」]+)「末」/);
-    return match ? match[1] : null;
+    const match = toolContent.match(/tool_name:\s*(?:[「{]始(?:[Ee][Ss][Cc][Aa][Pp][Ee])?[」}])\s*([^「」{}]+?)\s*(?:[「{]末(?:[Ee][Ss][Cc][Aa][Pp][Ee])?[」}])/i);
+    return match ? match[1].trim() : null;
 }
 
 /**
@@ -187,6 +377,8 @@ function prettifySinglePreElement(preElement, type, relevantContent) {
     if (!preElement || preElement.dataset.vcpPrettified === "true" || preElement.dataset.maidDiaryPrettified === "true") {
         return;
     }
+    const ownerDocument = preElement.ownerDocument;
+    if (!ownerDocument) return;
 
     // Remove the <code> element to prevent Turndown's default code block rule from matching
     // This ensures our custom Turndown rule can handle these special blocks
@@ -205,66 +397,67 @@ function prettifySinglePreElement(preElement, type, relevantContent) {
         preElement.classList.add('vcp-tool-use-bubble');
         const toolName = extractVcpToolName(relevantContent);
 
-        let newInnerHtml = `<span class="vcp-tool-label">ToolUse:</span>`;
-        if (toolName) {
-            newInnerHtml += `<span class="vcp-tool-name-highlight">${toolName}</span>`;
-        } else {
-            newInnerHtml += `<span class="vcp-tool-name-highlight">UnknownTool</span>`;
-        }
-
-        preElement.innerHTML = newInnerHtml;
+        const label = ownerDocument.createElement('span');
+        label.className = 'vcp-tool-label';
+        label.textContent = 'ToolUse:';
+        const name = ownerDocument.createElement('span');
+        name.className = 'vcp-tool-name-highlight';
+        name.textContent = toolName || 'UnknownTool';
+        preElement.replaceChildren(label, name);
         preElement.dataset.vcpPrettified = "true";
 
     } else if (type === 'dailynote') {
         preElement.classList.add('maid-diary-bubble');
-        let actualNoteContent = relevantContent.trim();
-
-        let finalHtml = "";
+        const actualNoteContent = relevantContent.trim();
         const lines = actualNoteContent.split('\n');
         const firstLineTrimmed = lines[0] ? lines[0].trim() : "";
+        const fragment = ownerDocument.createDocumentFragment();
 
-        if (firstLineTrimmed.startsWith('Maid:')) {
-            finalHtml = `<span class="maid-label">${lines.shift().trim()}</span>`;
-            finalHtml += lines.join('\n');
-        } else if (firstLineTrimmed.startsWith('Maid')) {
-            finalHtml = `<span class="maid-label">${lines.shift().trim()}</span>`;
-            finalHtml += lines.join('\n');
-        } else {
-            finalHtml = actualNoteContent;
+        if (firstLineTrimmed.startsWith('Maid:') || firstLineTrimmed.startsWith('Maid')) {
+            const maidLabel = ownerDocument.createElement('span');
+            maidLabel.className = 'maid-label';
+            maidLabel.textContent = lines.shift().trim();
+            fragment.appendChild(maidLabel);
+            if (lines.length > 0) fragment.appendChild(ownerDocument.createTextNode('\n'));
         }
 
-        preElement.innerHTML = finalHtml.replace(/\n/g, '<br>');
+        const bodyLines = (firstLineTrimmed.startsWith('Maid:') || firstLineTrimmed.startsWith('Maid'))
+            ? lines
+            : actualNoteContent.split('\n');
+        bodyLines.forEach((line, index) => {
+            if (index > 0) fragment.appendChild(ownerDocument.createElement('br'));
+            fragment.appendChild(ownerDocument.createTextNode(line));
+        });
+        preElement.replaceChildren(fragment);
         preElement.dataset.maidDiaryPrettified = "true";
     }
 }
 
-const TAG_REGEX = /@([\u4e00-\u9fa5A-Za-z0-9_]+)/g;
-const BOLD_REGEX = /\*\*([^\*]+)\*\*/g;
-const QUOTE_REGEX = /(?:"([^"]*)"|“([^”]*)”)/g; // Matches English "..." and Chinese “...”
+const PATTERN_REGEX = /(@![\u4e00-\u9fa5A-Za-z0-9_]+)|(@[\u4e00-\u9fa5A-Za-z0-9_]+)|"([^"]*)"|“([^”]*)”/g;
 
 /**
- * 一次性高亮所有文本模式（标签、粗体、引号），替换旧的多次遍历方法
+ * 一次性高亮所有文本模式（标签、引号），替换旧的多次遍历方法。
+ * Markdown 加粗必须先由 marked 解析成 <strong>/<b>，这里不再二次解析 **...**，
+ * 避免后处理拆分文本节点后破坏 Markdown 粗体边界。
  * @param {HTMLElement} messageElement The message content element.
  */
 function highlightAllPatternsInMessage(messageElement) {
-    if (!messageElement) return;
+    if (!messageElement || messageElement.querySelector(':scope > .vcp-context-checkpoint')) return;
+    const ownerDocument = messageElement.ownerDocument;
+    const ownerWindow = ownerDocument?.defaultView;
+    const NodeFilterRef = ownerWindow?.NodeFilter;
+    if (!ownerDocument || !NodeFilterRef) return;
 
-    const walker = document.createTreeWalker(
+    const excluded = 'pre, code, style, script, textarea, noscript, button, svg, math, .katex, .katex-display, .mermaid, .mermaid-placeholder, .mermaid-viewer, .highlighted-tag, .highlighted-alert-tag, .highlighted-quote';
+    if (messageElement.closest(excluded)) return;
+    // SHOW_TEXT alone cannot prune element subtrees: it still visits every
+    // KaTeX text node before rejecting it. Reject the formula root instead.
+    const walker = ownerDocument.createTreeWalker(
         messageElement,
-        NodeFilter.SHOW_TEXT,
-        (node) => {
-            let parent = node.parentElement;
-            while (parent && parent !== messageElement) {
-                if (['PRE', 'CODE', 'STYLE', 'SCRIPT', 'STRONG', 'B'].includes(parent.tagName) ||
-                    parent.classList.contains('highlighted-tag') ||
-                    parent.classList.contains('highlighted-quote')) {
-                    return NodeFilter.FILTER_REJECT;
-                }
-                parent = parent.parentElement;
-            }
-            return NodeFilter.FILTER_ACCEPT;
-        },
-        false
+        NodeFilterRef.SHOW_ELEMENT | NodeFilterRef.SHOW_TEXT,
+        node => node.nodeType === 1
+            ? (node.matches(excluded) ? NodeFilterRef.FILTER_REJECT : NodeFilterRef.FILTER_SKIP)
+            : NodeFilterRef.FILTER_ACCEPT
     );
 
     const nodesToProcess = [];
@@ -276,26 +469,20 @@ function highlightAllPatternsInMessage(messageElement) {
             if (!text) continue;
             const matches = [];
 
-            // 收集所有匹配
             let match;
-            while ((match = TAG_REGEX.exec(text)) !== null) {
-                matches.push({ type: 'tag', index: match.index, length: match[0].length, content: match[0] });
-            }
-            while ((match = BOLD_REGEX.exec(text)) !== null) {
-                matches.push({ type: 'bold', index: match.index, length: match[0].length, content: match[1] });
-            }
-            while ((match = QUOTE_REGEX.exec(text)) !== null) {
-                // 确保引号内有内容
-                if (match[1] || match[2]) {
-                    matches.push({ type: 'quote', index: match.index, length: match[0].length, content: match[0] });
-                }
+            PATTERN_REGEX.lastIndex = 0;
+            while ((match = PATTERN_REGEX.exec(text)) !== null) {
+                if (!match[1] && !match[2] && !match[3] && !match[4]) continue;
+                // 链接里的 @，以及 name@host、git@github.com、marked@12 这类前后都是西文字符的 @，不是标签
+                if ((match[1] || match[2]) && (node.parentElement?.closest('a')
+                    || (/[A-Za-z0-9_%+-]/.test(text[match.index - 1] || '') && /[A-Za-z0-9]/.test(match[0][1])))) continue;
+                matches.push({
+                    type: match[1] ? 'alert-tag' : match[2] ? 'tag' : 'quote',
+                    index: match.index, length: match[0].length, content: match[0],
+                });
             }
 
-            if (matches.length > 0) {
-                // 按位置排序
-                matches.sort((a, b) => a.index - b.index);
-                nodesToProcess.push({ node, matches });
-            }
+            if (matches.length > 0) nodesToProcess.push({ node, matches });
         }
     } catch (error) {
         if (!error.message.includes("no longer runnable")) {
@@ -308,37 +495,28 @@ function highlightAllPatternsInMessage(messageElement) {
         const { node, matches } = nodesToProcess[i];
         if (!node.parentNode) continue;
 
-        // 健壮的重叠匹配过滤逻辑
-        const filteredMatches = [];
-        let lastIndexProcessed = -1;
-        for (const currentMatch of matches) {
-            if (currentMatch.index >= lastIndexProcessed) {
-                filteredMatches.push(currentMatch);
-                lastIndexProcessed = currentMatch.index + currentMatch.length;
-            }
-        }
+        const filteredMatches = matches;
 
-        if (filteredMatches.length === 0) continue;
-
-        const fragment = document.createDocumentFragment();
+        const fragment = ownerDocument.createDocumentFragment();
         let lastIndex = 0;
 
         // 构建新的节点结构
         filteredMatches.forEach(match => {
             // 添加匹配前的文本
             if (match.index > lastIndex) {
-                fragment.appendChild(document.createTextNode(node.nodeValue.substring(lastIndex, match.index)));
+                fragment.appendChild(ownerDocument.createTextNode(node.nodeValue.substring(lastIndex, match.index)));
             }
 
             // 创建高亮元素
-            const span = document.createElement(match.type === 'bold' ? 'strong' : 'span');
+            const span = ownerDocument.createElement('span');
             if (match.type === 'tag') {
                 span.className = 'highlighted-tag';
                 span.textContent = match.content;
+            } else if (match.type === 'alert-tag') {
+                span.className = 'highlighted-alert-tag';
+                span.textContent = match.content;
             } else if (match.type === 'quote') {
                 span.className = 'highlighted-quote';
-                span.textContent = match.content;
-            } else { // bold
                 span.textContent = match.content;
             }
             fragment.appendChild(span);
@@ -348,11 +526,165 @@ function highlightAllPatternsInMessage(messageElement) {
 
         // 添加剩余文本
         if (lastIndex < node.nodeValue.length) {
-            fragment.appendChild(document.createTextNode(node.nodeValue.substring(lastIndex)));
+            fragment.appendChild(ownerDocument.createTextNode(node.nodeValue.substring(lastIndex)));
         }
 
         node.parentNode.replaceChild(fragment, node);
     }
+}
+
+function countCodeBlockLines(text) {
+    if (typeof text !== 'string') return 0;
+    const normalized = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+    if (!normalized) return 0;
+    return normalized.split('\n').length;
+}
+
+async function writeTextToClipboard(text, ownerDocument = mainRefs.chatMessagesDiv?.ownerDocument) {
+    const ownerWindow = ownerDocument?.defaultView;
+    if (ownerWindow?.navigator?.clipboard?.writeText) {
+        await ownerWindow.navigator.clipboard.writeText(text);
+        return;
+    }
+    if (!ownerDocument?.body) throw new Error('Clipboard requires an owning document');
+
+    const textarea = ownerDocument.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '-9999px';
+    ownerDocument.body.appendChild(textarea);
+    textarea.select();
+
+    try {
+        ownerDocument.execCommand('copy');
+    } finally {
+        textarea.remove();
+    }
+}
+
+function setupSingleCodeCopyButton(preElement, rawText) {
+    if (!preElement || !preElement.parentElement || preElement.dataset.vcpCodeCopy === 'true') return;
+    if (preElement.dataset.vcpPrettified === "true" ||
+        preElement.dataset.maidDiaryPrettified === "true" ||
+        preElement.dataset.vcpHtmlPreview === "blocked") {
+        return;
+    }
+
+    const isInsideVcpBubble = preElement.closest('.vcp-tool-use-bubble, .vcp-tool-result-bubble, .maid-diary-bubble');
+    if (isInsideVcpBubble) return;
+
+    const codeText = typeof rawText === 'string'
+        ? rawText
+        : (preElement.getAttribute('data-raw-content') || preElement.textContent || '');
+    if (countCodeBlockLines(codeText) <= 4) return;
+
+    const copyButton = document.createElement('button');
+    copyButton.type = 'button';
+    copyButton.className = 'vcp-code-copy-button';
+    copyButton.dataset.vcpInteractive = 'true';
+    copyButton.title = '复制代码';
+    copyButton.setAttribute('aria-label', '复制代码');
+    copyButton.innerHTML = '<span class="vcp-code-copy-icon">📋</span><span class="vcp-code-copy-text">复制</span>';
+
+    const sideViewBtn = document.createElement('button');
+    sideViewBtn.type = 'button';
+    sideViewBtn.className = 'vcp-code-copy-button vcp-code-sideview-button';
+    sideViewBtn.dataset.vcpInteractive = 'true';
+    sideViewBtn.title = '在侧边副屏中查看代码';
+    sideViewBtn.setAttribute('aria-label', '侧边副屏查看');
+    sideViewBtn.innerHTML = '<span class="vcp-code-copy-icon">⤢</span><span class="vcp-code-copy-text">副屏</span>';
+
+    sideViewBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+
+        const commands = globalThis.VCPContributions?.commands;
+        if (commands?.get('sidepane.open-tab')) {
+            const codeEl = preElement.querySelector('code');
+            const classList = codeEl ? Array.from(codeEl.classList) : [];
+            const langClass = classList.find(c => c.startsWith('language-'));
+            const language = langClass ? langClass.replace('language-', '') : 'plaintext';
+            // 同一段代码重复点击回到已有标签，不再堆出重复标签
+            let hash = 5381;
+            for (let i = 0; i < codeText.length; i++) hash = ((hash * 33) ^ codeText.charCodeAt(i)) >>> 0;
+            commands.execute('sidepane.open-tab', {
+                id: `code-viewer:snippet-${hash.toString(36)}-${codeText.length}`,
+                kind: 'code-viewer',
+                title: `${language.toUpperCase()} 代码片段`,
+                icon: 'code',
+                closable: true,
+                scopeMode: 'global',
+                payload: {
+                    code: codeText,
+                    language,
+                    mode: 'view'
+                }
+            });
+        }
+    });
+
+    copyButton.addEventListener('click', async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+
+        const originalHtml = copyButton.innerHTML;
+        copyButton.disabled = true;
+
+        try {
+            await writeTextToClipboard(codeText, preElement.ownerDocument);
+            copyButton.classList.add('copied');
+            copyButton.innerHTML = '<span class="vcp-code-copy-icon">✅</span><span class="vcp-code-copy-text">已复制</span>';
+        } catch (error) {
+            console.error('[ContentProcessor] Copy code failed:', error);
+            copyButton.classList.add('failed');
+            copyButton.innerHTML = '<span class="vcp-code-copy-icon">⚠️</span><span class="vcp-code-copy-text">失败</span>';
+        }
+
+        scheduleOwnedTimeout(copyButton, () => {
+            if (!copyButton.isConnected) return;
+            copyButton.disabled = false;
+            copyButton.classList.remove('copied', 'failed');
+            copyButton.innerHTML = originalHtml;
+        }, 1400);
+    });
+
+    const previewContainer = preElement.closest('.vcp-html-preview-container');
+    if (previewContainer) {
+        let actions = previewContainer.querySelector(':scope > .vcp-codeblock-actions');
+        if (!actions) {
+            actions = document.createElement('div');
+            actions.className = 'vcp-codeblock-actions';
+            previewContainer.appendChild(actions);
+        }
+        actions.insertBefore(sideViewBtn, actions.firstChild);
+        actions.insertBefore(copyButton, actions.firstChild);
+        previewContainer.classList.add('has-code-copy');
+    } else {
+        // 两个按钮放进同一行，各自绝对定位会叠在同一个角上，「复制」把「副屏」整个盖住
+        const actions = document.createElement('div');
+        actions.className = 'vcp-codeblock-actions';
+        actions.append(sideViewBtn, copyButton);
+        preElement.classList.add('vcp-codeblock-with-copy');
+        preElement.appendChild(actions);
+    }
+
+    preElement.dataset.vcpCodeCopy = 'true';
+}
+
+function setupCodeCopyButtons(contentDiv) {
+    if (!contentDiv) return;
+
+    contentDiv.querySelectorAll('pre').forEach(preElement => {
+        if (!preElement || !preElement.parentElement) return;
+        const codeElement = preElement.querySelector('code');
+        const blockText = preElement.getAttribute('data-raw-content') ||
+            (codeElement ? (codeElement.textContent || '') : (preElement.textContent || ''));
+        setupSingleCodeCopyButton(preElement, blockText);
+    });
 }
 
 /**
@@ -389,14 +721,14 @@ function processAllPreBlocksInContentDiv(contentDiv) {
         // 这是为了在后续的上下文净化过程中，能够恢复原始内容，避免特殊字符被转义
         preElement.setAttribute('data-raw-content', blockText);
 
-        // Check for VCP Tool Request
-        if (blockText.includes('<<<[TOOL_REQUEST]>>>') && blockText.includes('<<<[END_TOOL_REQUEST]>>>')) {
-            const vcpContentMatch = blockText.match(/<<<\[TOOL_REQUEST\]>>>([\s\S]*?)<<<\[END_TOOL_REQUEST\]>>>/);
-            const actualVcpText = vcpContentMatch ? vcpContentMatch[1].trim() : "";
+        // Check for VCP Tool Request (only prettify standalone blocks; never swallow surrounding content)
+        const trimmedBlockText = blockText.trim();
+        if (trimmedBlockText.startsWith('<<<[TOOL_REQUEST]>>>') && trimmedBlockText.endsWith('<<<[END_TOOL_REQUEST]>>>')) {
+            const actualVcpText = trimmedBlockText.slice('<<<[TOOL_REQUEST]>>>'.length, trimmedBlockText.length - '<<<[END_TOOL_REQUEST]>>>'.length).trim();
             prettifySinglePreElement(preElement, 'vcptool', actualVcpText);
         }
         // Check for DailyNote
-        else if (blockText.includes('<<<DailyNoteStart>>>') && blockText.includes('<<<DailyNoteEnd>>>')) {
+        else if (trimmedBlockText.startsWith('<<<DailyNoteStart>>>') && trimmedBlockText.endsWith('<<<DailyNoteEnd>>>')) {
             const dailyNoteContentMatch = blockText.match(/<<<DailyNoteStart>>>([\s\S]*?)<<<DailyNoteEnd>>>/);
             const actualDailyNoteText = dailyNoteContentMatch ? dailyNoteContentMatch[1].trim() : "";
             prettifySinglePreElement(preElement, 'dailynote', actualDailyNoteText);
@@ -416,6 +748,9 @@ function processAllPreBlocksInContentDiv(contentDiv) {
 function setupHtmlPreview(preElement, htmlContent) {
     if (preElement.dataset.vcpHtmlPreview === "true" ||
         preElement.dataset.vcpHtmlPreview === "blocked") return;
+    const ownerDocument = preElement.ownerDocument;
+    const ownerWindow = ownerDocument?.defaultView;
+    if (!ownerDocument || !ownerWindow) return;
 
     // 🟢 核心修复：检查是否在 VCP 气泡内
     const isInsideVcpBubble = preElement.closest('.vcp-tool-use-bubble, .vcp-tool-result-bubble, .maid-diary-bubble');
@@ -424,9 +759,10 @@ function setupHtmlPreview(preElement, htmlContent) {
         preElement.dataset.vcpHtmlPreview = "blocked";
         return;
     }
-    
-    // 🟢 额外检查：内容是否包含「始」「末」标记
-    if (htmlContent.includes('「始」') || htmlContent.includes('「末」')) {
+
+    // 🟢 额外检查：内容是否包含「始」「末」标记及其变体
+    const hasToolMarkers = /[「{][始末](?:[Ee][Ss][Cc][Aa][Pp][Ee])?[」}]/i.test(htmlContent);
+    if (hasToolMarkers) {
         console.log('[ContentProcessor] Skipping HTML preview: contains tool markers');
         preElement.dataset.vcpHtmlPreview = "blocked";
         return;
@@ -435,22 +771,48 @@ function setupHtmlPreview(preElement, htmlContent) {
     preElement.dataset.vcpHtmlPreview = "true";
 
     // Create container for the whole block to manage positioning
-    const container = document.createElement('div');
+    const container = ownerDocument.createElement('div');
     container.className = 'vcp-html-preview-container';
     preElement.parentNode.insertBefore(container, preElement);
     container.appendChild(preElement);
 
+    const actions = ownerDocument.createElement('div');
+    actions.className = 'vcp-codeblock-actions';
+    container.appendChild(actions);
+
     // Create the toggle button
-    const actionBtn = document.createElement('button');
+    const actionBtn = ownerDocument.createElement('button');
     actionBtn.className = 'vcp-html-preview-toggle';
     actionBtn.innerHTML = '<span>▶️ 播放</span>';
     actionBtn.title = '在气泡内预览 HTML';
     actionBtn.dataset.vcpInteractive = 'true';
     actionBtn.type = 'button';
-    container.appendChild(actionBtn);
+    actions.appendChild(actionBtn);
 
     let previewFrame = null;
+    let messageHandler = null;
     const frameId = `vcp-frame-${Math.random().toString(36).substr(2, 9)}`;
+
+    const destroyPreview = () => {
+        clearOwnedTimeouts(preElement);
+        if (messageHandler) {
+            ownerWindow.removeEventListener('message', messageHandler);
+            messageHandler = null;
+        }
+        if (previewFrame) {
+            // 🔴 关键修复：彻底切断 iframe 内部进程
+            try {
+                previewFrame.srcdoc = '';
+                previewFrame.src = 'about:blank';
+                previewFrame.contentWindow?.stop?.();
+            } catch (e) { /* ignore */ }
+            previewFrame.remove();
+            previewFrame = null;
+        }
+    };
+
+    // 将清理函数绑定到容器，以便外部（如 messageRenderer）调用
+    container._vcpCleanup = destroyPreview;
 
     actionBtn.addEventListener('click', (e) => {
         // 🔴 彻底阻止事件传播，防止触发任何父级监听器
@@ -459,25 +821,29 @@ function setupHtmlPreview(preElement, htmlContent) {
         e.stopImmediatePropagation();
 
         const isPreviewing = container.classList.contains('preview-mode');
-        
+
         if (!isPreviewing) {
             // 🟢 核心修复：先获取当前高度，避免高度塌陷导致的滚动跳动
             const currentHeight = preElement.offsetHeight;
-            
+
             // 为容器设置固定高度，防止高度塌陷
             container.style.minHeight = currentHeight + 'px';
-            
+
             container.classList.add('preview-mode');
             actionBtn.innerHTML = '<span>🔙 返回</span>';
-            
+
             if (!previewFrame) {
-                previewFrame = document.createElement('iframe');
+                previewFrame = ownerDocument.createElement('iframe');
                 previewFrame.className = 'vcp-html-preview-frame';
                 previewFrame.dataset.frameId = frameId;
-                
+                // 允许预览自身脚本运行，但不给同源权限；srcdoc 因此不能访问父应用 DOM、
+                // localStorage 或 Electron 页面中的同源能力。
+                previewFrame.setAttribute('sandbox', 'allow-scripts');
+                previewFrame.setAttribute('referrerpolicy', 'no-referrer');
+
                 // 🟢 先设置iframe的初始高度为当前代码块高度
                 previewFrame.style.height = currentHeight + 'px';
-                
+
                 previewFrame.srcdoc = `
                     <!DOCTYPE html>
                     <html>
@@ -503,6 +869,7 @@ function setupHtmlPreview(preElement, htmlContent) {
                         <script>
                             function updateHeight() {
                                 const wrapper = document.getElementById('vcp-wrapper');
+                                if (!wrapper) return;
                                 const height = Math.max(wrapper.scrollHeight + 40, document.body.scrollHeight);
                                 window.parent.postMessage({
                                     type: 'vcp-html-resize',
@@ -519,48 +886,49 @@ function setupHtmlPreview(preElement, htmlContent) {
                     </body>
                     </html>
                 `;
-                
-                const messageHandler = (msg) => {
-                    if (msg.data && msg.data.type === 'vcp-html-resize' && msg.data.frameId === frameId) {
-                        if (previewFrame) {
-                            // 🟢 平滑过渡到新高度
-                            previewFrame.style.transition = 'height 0.3s ease';
-                            previewFrame.style.height = msg.data.height + 'px';
-                            
-                            // 同时更新容器的最小高度
-                            container.style.minHeight = msg.data.height + 'px';
-                        }
-                    }
+
+                messageHandler = (msg) => {
+                    if (
+                        !previewFrame ||
+                        msg.source !== previewFrame.contentWindow ||
+                        !msg.data ||
+                        msg.data.type !== 'vcp-html-resize' ||
+                        msg.data.frameId !== frameId
+                    ) return;
+                    const requestedHeight = Number(msg.data.height);
+                    if (!Number.isFinite(requestedHeight)) return;
+                    const safeHeight = Math.min(12000, Math.max(100, Math.round(requestedHeight)));
+                    // 🟢 平滑过渡到新高度
+                    previewFrame.style.transition = 'height 0.3s ease';
+                    previewFrame.style.height = safeHeight + 'px';
+                    container.style.minHeight = safeHeight + 'px';
                 };
-                window.addEventListener('message', messageHandler);
+                ownerWindow.addEventListener('message', messageHandler);
 
                 container.appendChild(previewFrame);
-            } else {
-                previewFrame.style.display = 'block';
-                // 恢复之前的高度
-                previewFrame.style.height = currentHeight + 'px';
             }
-            
-            // 🟢 延迟隐藏代码块，确保iframe先显示
-            setTimeout(() => {
-                preElement.style.display = 'none';
+
+            // Only the opening that scheduled this callback may hide the source.
+            const openedFrame = previewFrame;
+            scheduleOwnedTimeout(preElement, () => {
+                if (previewFrame === openedFrame && container.classList.contains('preview-mode')) {
+                    preElement.style.display = 'none';
+                }
             }, 50);
-            
+
         } else {
             // 返回代码模式
             container.classList.remove('preview-mode');
             actionBtn.innerHTML = '<span>▶️ 播放</span>';
-            
-            // 🟢 先显示代码块，再隐藏iframe
+
+            // 🟢 先显示代码块
             preElement.style.display = 'block';
-            
-            setTimeout(() => {
-                if (previewFrame) {
-                    previewFrame.style.display = 'none';
-                }
-                // 清除固定高度限制
-                container.style.minHeight = '';
-            }, 50);
+
+            // 🔴 关键修复：点击返回时销毁预览产生的资源，停止 JS 运行
+            destroyPreview();
+
+            // 清除固定高度限制
+            container.style.minHeight = '';
         }
     });
 }
@@ -572,17 +940,35 @@ function setupHtmlPreview(preElement, htmlContent) {
 function processInteractiveButtons(contentDiv, settings = {}) {
     if (!contentDiv) return;
 
-    // 如果在全局设置中禁用了AI消息按钮，则直接返回
+    // 设置热切换为关闭时，立即撤销当前内容树中既有按钮能力，而不只是停止绑定新按钮。
     if (settings.enableAiMessageButtons === false) {
+        contentDiv.querySelectorAll('button[data-vcp-interactive="true"]').forEach(button => {
+            clearOwnedTimeouts(button);
+            button._vcpInteractiveCleanup?.();
+            delete button._vcpInteractiveCleanup;
+            delete button.dataset.vcpInteractive;
+            if (button.dataset.originalText) restoreButton(button);
+        });
         return;
     }
 
-    // Find all button elements
+    // 排除系统内建的控制按钮（工具结果删除、代码复制、Mermaid 视图栏等），避免劫持系统功能
     const buttons = contentDiv.querySelectorAll('button');
 
     buttons.forEach(button => {
         // Skip if already processed
         if (button.dataset.vcpInteractive === 'true') return;
+
+        // 🟢 第一道防线：识别系统内建按钮与工具栏控件，直接放行
+        if (
+            button.classList.contains('vcp-tool-result-delete-btn') ||
+            button.classList.contains('code-copy-btn') ||
+            button.classList.contains('mermaid-viewer-btn') ||
+            button.dataset.vcpSystemControl === 'true' ||
+            button.closest('.vcp-tool-result-header, .code-copy-toolbar, .mermaid-viewer-toolbar')
+        ) {
+            return;
+        }
 
         // Mark as processed
         button.dataset.vcpInteractive = 'true';
@@ -592,6 +978,7 @@ function processInteractiveButtons(contentDiv, settings = {}) {
 
         // Add click event listener
         button.addEventListener('click', handleAIButtonClick);
+        button._vcpInteractiveCleanup = () => button.removeEventListener('click', handleAIButtonClick);
 
         console.log('[ContentProcessor] Processed interactive button:', button.textContent.trim());
     });
@@ -617,26 +1004,28 @@ function setupButtonStyle(button) {
  * @param {Event} event The click event
  */
 function handleAIButtonClick(event) {
-    const button = event.target;
-
-    // Completely prevent any default behavior
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
+    const button = event.currentTarget;
+    if (!button || button.tagName !== 'BUTTON') return false;
 
     // Check if button is disabled
     if (button.disabled) {
+        event.preventDefault();
+        event.stopPropagation();
         return false;
     }
 
     // Get text to send (priority: data-send attribute > button text)
     const sendText = button.dataset.send || button.textContent.trim();
 
-    // Validate text
+    // 🟢 第二道防线：若无有效发送内容，静默让出事件处理权，绝不掐死系统级事件冒泡
     if (!sendText || sendText.length === 0) {
-        console.warn('[ContentProcessor] Button has no text to send');
         return false;
     }
+
+    // 确定是合法的 AI 交互按钮时，才完全阻断默认行为与上层冒泡
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
 
     // Format the text to be sent
     let finalSendText = `[[点击按钮:${sendText}]]`;
@@ -653,8 +1042,8 @@ function handleAIButtonClick(event) {
     disableButton(button);
 
     // Send the message asynchronously to avoid blocking
-    setTimeout(() => {
-        sendButtonMessage(finalSendText, button);
+    scheduleOwnedTimeout(button, () => {
+        void sendButtonMessage(finalSendText, button);
     }, 10);
 
     return false;
@@ -698,15 +1087,12 @@ function restoreButton(button) {
  * @param {string} text The text to send
  * @param {HTMLElement} button The button that triggered the send
  */
-function sendButtonMessage(text, button) {
+async function sendButtonMessage(text, button) {
     try {
         // Check if chatManager is available
-        if (window.chatManager && typeof window.chatManager.handleSendMessage === 'function') {
-            // Use the main chat manager for regular chat
-            sendMessageViaMainChat(text);
-        } else if (window.sendMessage && typeof window.sendMessage === 'function') {
-            // Use direct sendMessage function (for voice chat, assistant modules)
-            window.sendMessage(text);
+        if (mainRefs.messageCommands && typeof mainRefs.messageCommands.handleSendMessage === 'function') {
+            // 等待 owner 的异步发送结果；拒绝时恢复按钮而不是留下未处理 Promise。
+            await sendMessageViaMainChat(text);
         } else {
             throw new Error('No message sending function available');
         }
@@ -729,17 +1115,11 @@ function sendButtonMessage(text, button) {
  * @param {string} text The text to send
  */
 function sendMessageViaMainChat(text) {
-    // Get the message input element
-    const messageInput = document.getElementById('messageInput');
-    if (!messageInput) {
-        throw new Error('Message input not found');
-    }
-
-    // Set the text in input and trigger send
-    messageInput.value = text;
-    window.chatManager.handleSendMessage();
-
-    // Note: handleSendMessage will clear the input automatically
+    const send = mainRefs.messageCommands?.handleSendMessage;
+    if (typeof send !== 'function') throw new Error('This Surface does not provide message sending');
+    // The owner supplies the send capability. Never discover #messageInput
+    // from the document: that would route an internal Surface to main chat.
+    return send(text);
 }
 
 /**
@@ -748,13 +1128,15 @@ function sendMessageViaMainChat(text) {
  */
 function showErrorNotification(message) {
     // Try to use existing notification system
-    if (window.uiHelper && typeof window.uiHelper.showToastNotification === 'function') {
-        window.uiHelper.showToastNotification(message, 'error');
+    if (mainRefs.uiHelper && typeof mainRefs.uiHelper.showToastNotification === 'function') {
+        mainRefs.uiHelper.showToastNotification(message, 'error');
         return;
     }
 
     // Fallback: create a simple notification
-    const notification = document.createElement('div');
+    const ownerDocument = mainRefs.chatMessagesDiv?.ownerDocument;
+    if (!ownerDocument) return;
+    const notification = ownerDocument.createElement('div');
     notification.textContent = message;
     notification.style.cssText = `
         position: fixed;
@@ -769,14 +1151,45 @@ function showErrorNotification(message) {
         box-shadow: 0 2px 8px rgba(0,0,0,0.2);
     `;
 
-    document.body.appendChild(notification);
+    ownerDocument.body.appendChild(notification);
 
     // Auto remove after 3 seconds
-    setTimeout(() => {
+    scheduleOwnedTimeout(notification, () => {
         if (notification.parentNode) {
-            document.body.removeChild(notification);
+            notification.remove();
         }
     }, 3000);
+}
+
+function normalizeSafeSingleDollarMathInTextNodes(root) {
+    if (!root) return;
+    const ownerDocument = root.ownerDocument;
+    const NodeFilterRef = ownerDocument?.defaultView?.NodeFilter;
+    if (!ownerDocument || !NodeFilterRef) return;
+
+    const excluded = 'pre, code, script, style, textarea, noscript, .katex, .katex-display, .mermaid, .mermaid-placeholder';
+    if (root.closest(excluded)) return;
+    const walker = ownerDocument.createTreeWalker(
+        root,
+        NodeFilterRef.SHOW_ELEMENT | NodeFilterRef.SHOW_TEXT,
+        node => {
+            if (node.nodeType === 1) {
+                return node.matches(excluded) ? NodeFilterRef.FILTER_REJECT : NodeFilterRef.FILTER_SKIP;
+            }
+            return node.nodeValue?.includes('$')
+                ? NodeFilterRef.FILTER_ACCEPT : NodeFilterRef.FILTER_REJECT;
+        }
+    );
+
+    const nodes = [];
+    let node;
+    while ((node = walker.nextNode())) {
+        nodes.push(node);
+    }
+
+    for (const textNode of nodes) {
+        textNode.nodeValue = replaceInlineDollarMath(textNode.nodeValue, body => `\\(${body}\\)`);
+    }
 }
 
 /**
@@ -785,35 +1198,47 @@ function showErrorNotification(message) {
  * that do not depend on a fully stable DOM tree from complex innerHTML.
  * @param {HTMLElement} contentDiv The message content element.
  */
-function processRenderedContent(contentDiv, settings = {}) {
-    if (!contentDiv) return;
+async function processRenderedContentAsync(contentDiv, settings = {}, options = {}) {
+    if (!contentDiv || contentDiv.querySelector(':scope > .vcp-context-checkpoint')) return;
+    const isValid = options.isValid || (() => contentDiv.isConnected);
+    if (!isValid()) return;
+    normalizeSafeSingleDollarMathInTextNodes(contentDiv);
+    await mathRenderer.processAsync(contentDiv, { isValid });
+    if (!isValid()) return;
+    processRenderedContent(contentDiv, settings, { skipMath: true });
+}
 
-    // KaTeX rendering
-    if (window.renderMathInElement) {
-        window.renderMathInElement(contentDiv, {
-            delimiters: [
-                {left: "$$", right: "$$", display: true}, {left: "$", right: "$", display: false},
-                {left: "\\(", right: "\\)", display: false}, {left: "\\[", right: "\\]", display: true}
-            ],
-            throwOnError: false
-        });
+function processRenderedContent(contentDiv, settings = {}, { skipMath = false } = {}) {
+    if (!contentDiv || contentDiv.querySelector(':scope > .vcp-context-checkpoint')) return;
+    const ownerWindow = contentDiv.ownerDocument?.defaultView;
+
+    if (!skipMath) {
+        // 安全单美元规范化仍先于公式排版；普通价格保持原样。
+        normalizeSafeSingleDollarMathInTextNodes(contentDiv);
+        mathRenderer.processSync(contentDiv);
     }
 
     // Special block formatting (VCP/Diary)
     processAllPreBlocksInContentDiv(contentDiv);
 
+    // 为超过 4 行的普通代码块添加复制按钮；HTML 预览块会与播放/返回按钮共用右上角工具栏
+    setupCodeCopyButtons(contentDiv);
+
+    // AI 直接写的 HTML 不经过 Markdown 的裸链接规则，正文里的网址在这里补成链接
+    linkProseUrls(contentDiv);
+
     // Process interactive buttons, passing settings
     processInteractiveButtons(contentDiv, settings);
 
     // Apply syntax highlighting to code blocks
-    if (window.hljs) {
+    if (ownerWindow?.hljs) {
         contentDiv.querySelectorAll('pre code').forEach((block) => {
             // 🟢 增加防御性检查：确保 block 及其父元素存在
             // 在嵌套的 code block 场景下，外层 block 的高亮可能会导致内层 block 被移出 DOM
             if (block && block.parentElement) {
                 // Only highlight if the block hasn't been specially prettified (e.g., DailyNote or VCP ToolUse)
                 if (!block.parentElement.dataset.vcpPrettified && !block.parentElement.dataset.maidDiaryPrettified) {
-                    window.hljs.highlightElement(block);
+                    ownerWindow.hljs.highlightElement(block);
                 }
             }
         });
@@ -828,56 +1253,109 @@ function processRenderedContent(contentDiv, settings = {}) {
  * @param {string} scopeId - 唯一的作用域 ID (不带 #)。
  * @returns {string} 处理后的 CSS 文本。
  */
+function escapeCssIdentifier(value) {
+    // scopeId 来自渲染器生成值，但仍按 CSS identifier 规则转义，避免未来调用方扩大后形成注入面。
+    return String(value).replace(/(^-?\d)|[^a-zA-Z0-9_-]/g, (match, leadingDigit) => {
+        if (leadingDigit) return `\\3${leadingDigit} `;
+        return `\\${match}`;
+    });
+}
+
 function scopeSelector(selector, scopeId) {
-    // 跳过特殊选择器
-    if (selector.match(/^(@|from|to|\d+%|:root|html|body)/)) {
-        return selector;
-    }
-    
-    // 处理伪类/伪元素
-    if (selector.match(/^::?[\w-]+$/)) {
-        return `#${scopeId}${selector}`;
-    }
-    
-    return `#${scopeId} ${selector}`;
+    const scopeSelectorText = `#${escapeCssIdentifier(scopeId)}`;
+    return scopeRootAwareSelector(selector, scopeSelectorText);
+}
+
+function collectRuleDeclarations(ruleNode) {
+    const declarations = [];
+    if (!ruleNode?.block?.children) return declarations;
+    ruleNode.block.children.forEach((child) => {
+        if (child?.type !== 'Declaration') return;
+        declarations.push({
+            property: child.property,
+            value: cssTree.generate(child.value),
+            important: Boolean(child.important),
+        });
+    });
+    return declarations;
 }
 
 function scopeCss(cssString, scopeId) {
-    // 1. 先移除注释
-    let css = cssString.replace(/\/\*[\s\S]*?\*\//g, '');
-    
-    // 2. 分割规则
-    const rules = [];
-    let depth = 0;
-    let currentRule = '';
-    
-    for (let i = 0; i < css.length; i++) {
-        const char = css[i];
-        currentRule += char;
-        
-        if (char === '{') depth++;
-        else if (char === '}') {
-            depth--;
-            if (depth === 0) {
-                rules.push(currentRule.trim());
-                currentRule = '';
+    if (typeof cssString !== 'string' || !cssString.trim() || !scopeId) return '';
+
+    try {
+        const ast = cssTree.parse(cssString, {
+            context: 'stylesheet',
+            positions: false,
+            parseCustomProperty: true
+        });
+
+        // 外部 stylesheet 导入会绕过当前消息源码的审查与缓存边界，直接拒绝整段 CSS。
+        const forbiddenAtRules = new Set(['import', 'namespace', 'charset']);
+        let forbiddenReason = '';
+        cssTree.walk(ast, {
+            visit: 'Atrule',
+            enter(node) {
+                if (!forbiddenReason && forbiddenAtRules.has(String(node.name || '').toLowerCase())) {
+                    forbiddenReason = `forbidden @${node.name}`;
+                }
+            }
+        });
+        if (forbiddenReason) throw new SyntaxError(forbiddenReason);
+
+        const explicitTheme = hasExplicitThemeSelectors(ast, cssTree);
+        const ruleSnapshots = [];
+
+        // css-tree 会递归访问 @media/@supports/@container/@layer 内的 Rule。
+        // keyframes 内的 from/to/百分比步骤不是 DOM 选择器，必须保持原样。
+        cssTree.walk(ast, {
+            visit: 'Rule',
+            enter(node, _item, list) {
+                const ownerAtRule = this.atrule;
+                if (ownerAtRule && /(?:^|-)keyframes$/i.test(ownerAtRule.name || '')) return;
+                if (!node.prelude || node.prelude.type !== 'SelectorList') {
+                    throw new SyntaxError('Unsupported CSS rule prelude');
+                }
+
+                const scopedSelectors = [];
+                node.prelude.children.forEach(selectorNode => {
+                    scopedSelectors.push(scopeSelector(cssTree.generate(selectorNode), scopeId));
+                });
+                node.prelude = cssTree.parse(scopedSelectors.join(','), {
+                    context: 'selectorList',
+                    positions: false
+                });
+
+                if (!explicitTheme && list) {
+                    ruleSnapshots.push({
+                        parentList: list,
+                        scopedSelectors,
+                        declarations: collectRuleDeclarations(node),
+                    });
+                }
+            }
+        });
+
+        if (!explicitTheme && ruleSnapshots.length > 0) {
+            const overrides = buildLightThemeOverrides(ruleSnapshots);
+            for (const override of overrides) {
+                const ruleAst = cssTree.parse(override.cssText, {
+                    context: 'rule',
+                    positions: false,
+                    parseCustomProperty: true,
+                });
+                override.parentList.appendData(ruleAst);
             }
         }
+
+        const generated = cssTree.generate(ast);
+        // 二次解析保证生成结果完整，避免不完整流式 CSS 被部分注入。
+        cssTree.parse(generated, { context: 'stylesheet', positions: false });
+        return generated;
+    } catch (error) {
+        console.warn('[ContentProcessor] Scoped CSS rejected:', error?.message || error);
+        return '';
     }
-    
-    // 3. 处理每个规则
-    return rules.map(rule => {
-        const match = rule.match(/^([^{]+)\{(.+)\}$/s);
-        if (!match) return rule;
-        
-        const [, selectors, body] = match;
-        const scopedSelectors = selectors
-            .split(',')
-            .map(s => scopeSelector(s.trim(), scopeId))
-            .join(', ');
-        
-        return `${scopedSelectors} { ${body} }`;
-    }).join('\n');
 }
 
 
@@ -888,19 +1366,18 @@ function scopeCss(cssString, scopeId) {
  */
 function applyContentProcessors(text) {
     if (typeof text !== 'string') return text;
-    
+
     // Apply processors that need special handling first
     let processedText = text;
-    
-    // Use the proper function for code block markers (preserves content formatting)
-    processedText = removeIndentationFromCodeBlockMarkers(processedText);
-    
+
+    // Normalize fence markers and standalone images in one line pass.
+    processedText = ensureBlankLineAfterStandaloneImageTag(processedText, { normalizeFenceMarkers: true });
+
     // Then apply simple regex replacements
     return processedText
         // ensureNewlineAfterCodeBlock
-        .replace(/^(\s*```)(?![\r\n])/gm, '$1\n')
-        // ensureSpaceAfterTilde
-        .replace(/(^|[^\w/\\=])~(?![\s~])/g, '$1~ ')
+        .replace(/^([ \t]{0,3}(?:`{3,}|~{3,})[^\S\r\n]*\w*)[^\S\r\n]+(\S.*)$/gm, '$1\n$2')
+
         // removeSpeakerTags - Simplified regex to remove all occurrences at the start
         .replace(/^(\[(?:(?!\]:\s).)*的发言\]:\s*)+/g, '')
         // ensureSeparatorBetweenImgAndCode
@@ -920,35 +1397,51 @@ function applyContentProcessors(text) {
  * @param {string} text 输入文本。
  * @returns {string} 处理后的文本。
  */
-function deIndentMisinterpretedCodeBlocks(text) {
+function deIndentMisinterpretedCodeBlocks(text, options = {}) {
     if (typeof text !== 'string') return text;
+    if (!options.codeDomainsProtected && (text.includes('`') || text.includes('~~~'))) {
+        const blocks = new Map();
+        const protectedText = replaceMarkdownCodeDomains(text, block => {
+            const token = `<!--VCP_DEINDENT_CODE_${blocks.size}-->`;
+            blocks.set(token, block);
+            return token;
+        });
+        return deIndentMisinterpretedCodeBlocks(protectedText, { codeDomainsProtected: true })
+            .replace(/<!--VCP_DEINDENT_CODE_\d+-->/g, token => blocks.get(token) ?? token);
+    }
 
     const lines = text.split('\n');
-    let inFence = false;
-    
+
     // 匹配 Markdown 列表标记，例如 *, -, 1.
     const listRegex = /^\s*([-*]|\d+\.)\s+/;
-    
-    // 匹配可能导致Markdown解析问题的HTML标签
-    const htmlTagRegex = /^\s*<\/?(div|p|img|span|a|h[1-6]|ul|ol|li|table|tr|td|th|section|article|header|footer|nav|aside|main|figure|figcaption|blockquote|pre|code|style|script|button|form|input|textarea|select|label|iframe|video|audio|canvas|svg)[\s>\/]/i;
+
+    // 匹配可能导致 Markdown 解析问题的 HTML/XML 标签行。
+    // 不再维护固定白名单：AI 常输出 SVG/MathML/自定义元素片段（如 </g>、<path>、<linearGradient>），
+    // 4+ 空格或 tab 缩进会触发 Markdown indented code block，导致这些标签被渲染成代码块。
+    // 这里只接受“行首缩进后立即是合法标签起始”的行，避免误处理普通缩进文本。
+    const htmlTagRegex = /^\s*<\/?[A-Za-z][A-Za-z0-9:-]*(?=[\s>\/])/;
+
+    // 匹配缩进的 HTML 注释行。流式渲染 div 动画块时，AI 常输出缩进注释作为分段标记；
+    // 4+ 空格 / tab 会触发 Markdown indented code block，导致注释短暂闪成代码块。
+    // 允许未闭合注释，覆盖 token 尚未流完的中间态；代码围栏内由 inFence 保护。
+    const indentedHtmlCommentRegex = /^(?: {4,}|\t+)<!--/;
 
     // 匹配中文字符开头，用于识别首行缩进的段落
     const chineseParagraphRegex = /^[\u4e00-\u9fa5]/;
 
+    let listIndent = null;
     return lines.map(line => {
-        // 检测代码围栏
-        if (line.trim().startsWith('```')) {
-            inFence = !inFence;
-            // 移除代码围栏标记本身的缩进
-            return line.trimStart();
-        }
-
-        // 如果在代码块内，完全不处理
-        if (inFence) {
+        const trimmedStartLine = line.trimStart();
+        const indentation = line.length - trimmedStartLine.length;
+        if (listRegex.test(line)) {
+            listIndent = indentation;
             return line;
         }
-
-        const trimmedStartLine = line.trimStart();
+        if (trimmedStartLine && listIndent !== null) {
+            if (indentation > listIndent) return line;
+            listIndent = null;
+        }
+        if (/^[ \t]*>/.test(line)) return line;
         const hasIndentation = line.length > trimmedStartLine.length;
 
         // 只处理有缩进的行
@@ -957,9 +1450,11 @@ function deIndentMisinterpretedCodeBlocks(text) {
             if (listRegex.test(line)) {
                 return line;
             }
-            
-            // 🟢 如果是HTML标签或中文段落，则移除缩进
-            if (htmlTagRegex.test(line) || chineseParagraphRegex.test(trimmedStartLine)) {
+
+            // 🟢 如果是HTML标签、HTML注释或中文段落，则移除会触发 Markdown 缩进代码块的缩进
+            if ((options.normalizeHtml && /^\s+<(!|[a-zA-Z])/.test(line) && !line.includes('<img'))
+                || htmlTagRegex.test(line) || indentedHtmlCommentRegex.test(line)
+                || (/^(?: {4,}|\t+)/.test(line) && chineseParagraphRegex.test(trimmedStartLine))) {
                 return trimmedStartLine;
             }
         }
@@ -970,10 +1465,38 @@ function deIndentMisinterpretedCodeBlocks(text) {
 }
 
 
-export {
+
+/**
+ * 清理指定容器及其子元素中所有的 HTML 预览资源（iframe、事件监听器等）。
+ * @param {HTMLElement} contentDiv - 存储消息内容的容器。
+ */
+function cleanupPreviewsInContent(contentDiv) {
+    if (!contentDiv) return;
+    clearOwnedTimeouts(contentDiv);
+    contentDiv.querySelectorAll('[data-vcp-has-timeout]').forEach(clearOwnedTimeouts);
+    contentDiv.querySelectorAll('button[data-vcp-interactive="true"]').forEach(button => {
+        button._vcpInteractiveCleanup?.();
+        delete button._vcpInteractiveCleanup;
+        delete button.dataset.vcpInteractive;
+    });
+    const containers = contentDiv.querySelectorAll('.vcp-html-preview-container');
+    containers.forEach(container => {
+        if (typeof container._vcpCleanup === 'function') {
+            try {
+                container._vcpCleanup();
+            } catch (e) {
+                console.error('[ContentProcessor] Error during preview cleanup:', e);
+            }
+            delete container._vcpCleanup;
+        }
+    });
+}
+
+
+const contentProcessor = Object.freeze({
     initializeContentProcessor,
     ensureNewlineAfterCodeBlock,
-    ensureSpaceAfterTilde,
+
     removeIndentationFromCodeBlockMarkers,
     removeSpeakerTags,
     ensureSeparatorBetweenImgAndCode,
@@ -981,6 +1504,8 @@ export {
     deIndentMisinterpretedCodeBlocks,
     processAllPreBlocksInContentDiv,
     processRenderedContent,
+    processRenderedContentAsync,
+    getMathRenderStats: () => mathRenderer.getStats(),
     processInteractiveButtons,
     handleAIButtonClick,
     highlightAllPatternsInMessage, // Export the new async highlighter
@@ -988,5 +1513,17 @@ export {
     scopeCss, // Export the new CSS scoping function
     applyContentProcessors, // Export the new batch processor
     escapeHtml,
-    processStartEndMarkers
-};
+    processStartEndMarkers,
+    cleanupPreviewsInContent,
+    dispose() {
+        mathRenderer.dispose();
+        if (mainRefs.chatMessagesDiv) cleanupPreviewsInContent(mainRefs.chatMessagesDiv);
+        mainRefs = {};
+    },
+});
+return contentProcessor;
+}
+
+// CSS scoping is a pure transform and does not consume renderer state.
+const pureContentProcessor = createContentProcessor();
+export const scopeCss = pureContentProcessor.scopeCss;

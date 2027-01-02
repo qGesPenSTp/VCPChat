@@ -44,6 +44,36 @@ body, html {
     flex-grow: 1;
 }
 
+.voice-input-shortcut-status {
+    max-width: 150px;
+    margin-right: 10px;
+    padding: 3px 7px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--border-color) 72%, transparent);
+    border-radius: 999px;
+    color: var(--secondary-text);
+    font-size: 0.72rem;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    -webkit-app-region: no-drag;
+}
+
+.voice-input-shortcut-status.is-ready {
+    border-color: color-mix(in srgb, #35b96f 58%, var(--border-color));
+    color: #35b96f;
+}
+
+.voice-input-shortcut-status.is-active {
+    border-color: color-mix(in srgb, var(--button-bg) 68%, var(--border-color));
+    color: var(--button-bg);
+}
+
+.voice-input-shortcut-status.is-error {
+    border-color: color-mix(in srgb, var(--danger-color) 68%, var(--border-color));
+    color: var(--danger-color);
+}
+
 .header-controls {
     display: flex;
 }
@@ -70,6 +100,50 @@ body, html {
     background-color: var(--button-hover-bg);
 }
 
+@keyframes voicechat-speaking-pulse {
+    0%,
+    100% {
+        transform: scale(1);
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--button-bg) 42%, transparent);
+    }
+
+    50% {
+        transform: scale(1.08);
+        box-shadow: 0 0 0 7px color-mix(in srgb, var(--button-bg) 0%, transparent);
+    }
+}
+
+.message-item.speaking-active .chat-avatar,
+.message-item.speaking-active .message-avatar,
+.chat-avatar.speaking,
+.message-avatar.speaking {
+    cursor: pointer;
+    animation: voicechat-speaking-pulse 1.15s ease-in-out infinite;
+    transition: transform 0.18s ease, filter 0.18s ease;
+    filter: saturate(1.15) brightness(1.08);
+}
+
+.message-item.speaking-active .chat-avatar:hover,
+.message-item.speaking-active .message-avatar:hover {
+    filter: saturate(1.2) brightness(1.16);
+}
+
+.message-item.speaking-active .chat-avatar:active,
+.message-item.speaking-active .message-avatar:active {
+    transform: scale(0.94);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .message-item.speaking-active .chat-avatar,
+    .message-item.speaking-active .message-avatar,
+    .chat-avatar.speaking,
+    .message-avatar.speaking {
+        animation: none;
+        outline: 3px solid color-mix(in srgb, var(--button-bg) 60%, transparent);
+        outline-offset: 3px;
+    }
+}
+
 .chat-messages-container {
     flex-grow: 1;
     overflow-y: auto;
@@ -83,42 +157,142 @@ body, html {
 }
 
 .chat-input-area {
-    display: flex;
-    padding: 10px;
-    border-top: 1px solid var(--border-color);
-    background-color: var(--secondary-bg);
-    align-items: flex-end;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 48px 48px;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid color-mix(in srgb, var(--border-color) 72%, transparent);
+    background-color: var(--panel-bg, var(--secondary-bg));
+    -webkit-backdrop-filter: blur(12px) saturate(120%);
+    backdrop-filter: blur(12px) saturate(120%);
+    box-sizing: border-box;
 }
 
 #messageInput {
-    flex-grow: 1;
+    grid-column: 1;
+    grid-row: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 48px;
     resize: none;
-    border-radius: 6px;
-    border: 1px solid var(--border-color);
-    padding: 8px 12px;
+    border-radius: 14px;
+    border: 1px solid color-mix(in srgb, var(--border-color) 82%, transparent);
+    padding: 12px 14px;
     font-size: 1em;
-    background-color: var(--input-bg);
+    line-height: 1.45;
+    background-color: color-mix(in srgb, var(--input-bg) 90%, transparent);
     color: var(--primary-text);
     max-height: 150px;
     overflow-y: auto;
+    box-sizing: border-box;
 }
 
-#sendMessageBtn, #toggleInputModeBtn {
-    background-color: var(--button-bg);
+#messageInput:focus {
+    outline: none;
+    border-color: color-mix(in srgb, var(--button-bg) 56%, var(--border-color));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--button-bg) 18%, transparent);
+}
+
+#toggleInputModeBtn,
+#sendMessageBtn {
+    width: 48px;
+    height: 48px;
     border: none;
-    border-radius: 6px;
-    padding: 8px;
-    margin-left: 8px;
+    border-radius: 14px;
+    padding: 0;
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
+    align-self: center;
+    justify-self: center;
+    background-color: var(--button-bg);
+    color: var(--text-on-accent);
+    box-sizing: border-box;
+    transition: background-color 0.2s ease, transform 0.2s ease;
 }
 
-#sendMessageBtn:hover, #toggleInputModeBtn:hover {
+#toggleInputModeBtn {
+    grid-column: 2;
+    grid-row: 1;
+}
+
+#sendMessageBtn {
+    grid-column: 3;
+    grid-row: 1;
+}
+
+#sendMessageBtn:hover,
+#toggleInputModeBtn:hover {
     background-color: var(--button-hover-bg);
+    transform: translateY(-1px);
 }
 
-#sendMessageBtn svg, #toggleInputModeBtn svg {
-    fill: var(--primary-text);
+#sendMessageBtn svg,
+#toggleInputModeBtn svg,
+#sendMessageBtn svg *,
+#toggleInputModeBtn svg * {
+    width: 22px;
+    height: 22px;
+    fill: currentColor !important;
+    color: currentColor;
+}
+
+@media (max-width: 420px) {
+    .chat-input-area {
+        grid-template-columns: minmax(0, 1fr) 44px 44px;
+        gap: 8px;
+        padding: 8px 10px 10px;
+    }
+
+    #sendMessageBtn,
+    #toggleInputModeBtn {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+    }
+
+    #messageInput {
+        min-height: 44px;
+        padding: 10px 12px;
+    }
+}
+/* 消息没能发出时的提示行：原因与“继续”“撤回” */
+.aux-chat-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 16px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: var(--primary-text);
+    font-size: 13px;
+}
+
+.aux-chat-notice[hidden] {
+    display: none;
+}
+
+.aux-chat-notice-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.aux-chat-notice-button {
+    flex: none;
+    padding: 4px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.aux-chat-notice-button:disabled {
+    opacity: 0.5;
+    cursor: default;
 }

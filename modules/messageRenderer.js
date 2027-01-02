@@ -1,76 +1,112 @@
+import { createMessageTextPolicy } from './renderer/messageTextPolicy.js';
+import { createHistoryRenderScheduler } from './renderer/historyRenderScheduler.js';
+import { createStreamTailRenderer } from './renderer/streamTailRenderer.js';
+import { createPretextEstimateQueue } from './renderer/pretextEstimateQueue.js';
+import { createRenderTemplateCache } from './renderer/renderTemplateCache.js';
+import { createMessageLayoutCache } from './renderer/messageLayoutCache.js';
+import { createLazyToolRegistry } from './renderer/lazyToolRegistry.js';
+import { createMessageScopedStyles } from './renderer/messageScopedStyles.js';
+import { createMessageAvatarPresenter } from './renderer/messageAvatarPresenter.js';
+import { createMessageContextVisibility } from './renderer/messageContextVisibility.js';
+import { registerMessageAttachmentDropZone } from './renderer/messageAttachmentDropZone.js';
+import { renderAttachments as mountAttachments, cleanupAttachmentResources, findAttachmentsContainer } from './renderer/messageAttachmentRenderer.js';
+import { enhanceAudioPlayers } from './renderer/audioPlayer.js';
+import { createPeleDiagramRenderer } from './renderer/peleDiagramRenderer.js';
+import { cleanupMermaidViewers } from './renderer/peleDiagramViewer.js';
+import { renderHostedAssistantSegments, prepareHostedAssistantSegments } from './renderer/hostedToolCallRendering.js';
+import { reconcileEditedAssistantSegments } from './chat/hostedToolHistory.js';
+import { createMessageAnimationIslands } from './renderer/messageAnimationIslands.js';
+import { createOffscreenDomWindow } from './renderer/offscreenDomWindow.js';
+import { createRenderWorkerClient } from './renderer/renderWorkerClient.js';
+import { createRenderTemplateCompiler } from './renderer/renderTemplateCompiler.js';
+import { composeToolBatchHtml } from './renderer/toolBatchDomains.js';
+import { isContextCheckpoint } from './chat/contextCompactionState.js';
+import { createProjectForgeTopicSurface } from './renderer/projectForgeTopicSurface.js';
+import { applyMessageFloor, computeFloorMap, projectFloorNumbers } from './renderer/floorProjection.js';
+import { createMessageSummaryViewer } from './renderer/messageSummaryViewer.js';
+import { avatarColorCache } from './renderer/colorUtils.js';
+import { createImageHandler } from './renderer/imageHandler.js';
+import { cleanupChatMedia } from './renderer/mediaLifecycle.js';
+import { createVisibilityOptimizer } from './renderer/visibilityOptimizer.js';
+
+import { createMessageSkeleton, formatMessageTimestamp } from './renderer/domBuilder.js';
+import { createEmoticonUrlFixer } from './renderer/emoticonUrlFixer.js';
+import { applyMarkdownPolicy, hasOnlyMarkdownPolicyTokenizer, markdownWorkerOptions } from './renderer/markdownPolicy.js';
+import { createContentRuntime } from './chat/contentRuntime.js';
+import { createChartEmbedHost } from './renderer/chartEmbedHost.js';
+import { createChatDomRenderer } from './chat/chatDomRenderer.js';
+import { createRenderDependencies } from './renderer/renderDependencies.js';
+import { createRenderSessionAuthority } from './renderer/renderSessionAuthority.js';
+import { createSurfaceTaskOwner } from './renderer/surfaceTaskOwner.js';
+import {
+    findToolRequestEnd,
+} from './renderer/toolRequestScanner.js';
+import { createToolPresentation } from './renderer/toolPresentation.js';
+
+import { createContentProcessor } from './renderer/contentProcessor.js';
+import { installSvgBlockActions } from './renderer/svgBlocks.js';
+import { createMessageContextMenu } from './renderer/messageContextMenu.js';
+import { readMessagePreviewText, retainMessagePreviewText } from './renderer/messagePreviewText.js';
+
+import { createMiddleClickHandler } from './renderer/middleClickHandler.js';
+
 // modules/messageRenderer.js
 
-// --- Enhanced Rendering Constants ---
-const ENHANCED_RENDER_DEBOUNCE_DELAY = 400; // ms, for general blocks during streaming
-const DIARY_RENDER_DEBOUNCE_DELAY = 1000; // ms, potentially longer for diary if complex
-const enhancedRenderDebounceTimers = new WeakMap(); // For debouncing prettify calls
+export function createMessageRenderer(options = {}) {
+const surfaceId = String(options.surfaceId || `surface-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+const features = Object.freeze({
+    contextMenu: options.enableContextMenu !== false,
+    middleClick: options.enableMiddleClick !== false,
+    streamProjection: options.initializeStreamProjection !== false,
+});
+const visibilityOptimizer = options.visibilityOptimizer || createVisibilityOptimizer();
 
-import { avatarColorCache, getDominantAvatarColor } from './renderer/colorUtils.js';
-import { initializeImageHandler, setContentAndProcessImages } from './renderer/imageHandler.js';
-import { processAnimationsInContent, cleanupAnimationsInContent } from './renderer/animation.js';
-import * as visibilityOptimizer from './renderer/visibilityOptimizer.js';
-import { createMessageSkeleton } from './renderer/domBuilder.js';
-import * as streamManager from './renderer/streamManager.js';
-import * as emoticonUrlFixer from './renderer/emoticonUrlFixer.js';
+const streamManager = options.streamManager;
+if (!streamManager) throw new TypeError('MessageRenderer requires an owned StreamProjection');
+const subscribeHistoryChange = typeof options.subscribeHistoryChange === 'function'
+    ? options.subscribeHistoryChange
+    : null;
+const floorProjectionEnabled = Boolean(subscribeHistoryChange);
+let floorSyncGeneration = 0;
+let floorSyncScheduled = false;
+const emoticonUrlFixer = options.emoticonUrlFixer || createEmoticonUrlFixer();
+const contentProcessor = options.contentProcessor || createContentProcessor();
+const contextMenu = options.contextMenu || createMessageContextMenu();
+const middleClickHandler = options.middleClickHandler || createMiddleClickHandler();
+const imageHandler = options.imageHandler || createImageHandler({ fixUrl: emoticonUrlFixer.fixEmoticonUrl });
+const avatarPresenter = createMessageAvatarPresenter();
 
-const colorExtractionPromises = new Map();
+const { processAnimationsInContent, cleanupAnimationsInContent, prepareAnimationIslands, mountStableAnimationIslands, replaceWithRetainedIslands, disposeAnimations } = createMessageAnimationIslands({
+    surfaceId, visibilityOptimizer, isDisposed: () => rendererDisposed,
+});
+const { renderMermaidDiagrams, cancelDiagramRepairs } = createPeleDiagramRenderer({
+    getReferences: () => mainRendererReferences,
+    isDisposed: () => rendererDisposed,
+    streamManager,
+    isRenderSessionActive,
+    hashSource: source => hashStringFNV1a(source),
+});
 
-async function getDominantAvatarColorCached(url) {
-    if (!colorExtractionPromises.has(url)) {
-        colorExtractionPromises.set(url, getDominantAvatarColor(url));
-    }
-    return colorExtractionPromises.get(url);
-}
+const projectForgeTopicSurface = createProjectForgeTopicSurface();
+const { processAssistantScopedHtmlContent, commitMessageStyles, detachStrayStyles, cleanupScopedStylesForMessage, applyChatStyles, disposeScopedStyles } = createMessageScopedStyles({
+    surfaceId, contentProcessor, projectForgeTopicSurface, escapeCssAttributeValue,
+    getReferences: () => mainRendererReferences,
+});
 
-import * as contentProcessor from './renderer/contentProcessor.js';
-import * as contextMenu from './renderer/messageContextMenu.js';
-
-
-import * as middleClickHandler from './renderer/middleClickHandler.js';
-
-
-// --- Pre-compiled Regular Expressions for Performance ---
-const TOOL_REGEX = /<<<\[TOOL_REQUEST\]>>>(.*?)<<<\[END_TOOL_REQUEST\]>>>/gs;
-const NOTE_REGEX = /<<<DailyNoteStart>>>(.*?)<<<DailyNoteEnd>>>/gs;
-const TOOL_RESULT_REGEX = /\[\[VCP调用结果信息汇总:(.*?)VCP调用结果结束\]\]/gs;
-const BUTTON_CLICK_REGEX = /\[\[点击按钮:(.*?)\]\]/gs;
-const CANVAS_PLACEHOLDER_REGEX = /\{\{VCPChatCanvas\}\}/g;
-const STYLE_REGEX = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-const HTML_FENCE_CHECK_REGEX = /```\w*\n<!DOCTYPE html>/i;
-const MERMAID_CODE_REGEX = /<code.*?>\s*(flowchart|graph|mermaid)\s+([\s\S]*?)<\/code>/gi;
-const MERMAID_FENCE_REGEX = /```(mermaid|flowchart|graph)\n([\s\S]*?)```/g;
-const CODE_FENCE_REGEX = /```\w*([\s\S]*?)```/g;
-const THOUGHT_CHAIN_REGEX = /\[--- VCP元思考链(?::\s*"([^"]*)")?\s*---\]([\s\S]*?)\[--- 元思考链结束 ---\]/gs;
-const CONVENTIONAL_THOUGHT_REGEX = /<think>([\s\S]*?)<\/think>/gi;
-
-
-// --- Enhanced Rendering Styles (from UserScript) ---
-function injectEnhancedStyles() {
-   try {
-       // 检查是否已经通过 ID 或 href 引入了该样式表
-       const existingStyleElement = document.getElementById('vcp-enhanced-ui-styles');
-       if (existingStyleElement) return;
-
-       const links = document.getElementsByTagName('link');
-       for (let i = 0; i < links.length; i++) {
-           if (links[i].href && links[i].href.includes('messageRenderer.css')) {
-               return;
-           }
-       }
-
-       // 如果没有引入，则尝试从根路径引入（仅对根目录 HTML 有效）
-       const linkElement = document.createElement('link');
-       linkElement.id = 'vcp-enhanced-ui-styles';
-       linkElement.rel = 'stylesheet';
-       linkElement.type = 'text/css';
-       linkElement.href = 'styles/messageRenderer.css';
-       document.head.appendChild(linkElement);
-   } catch (error) {
-       console.error('VCPSub Enhanced UI: Failed to load external styles:', error);
-   }
-}
-
-// --- Core Logic ---
+const getSettings = () => mainRendererReferences.globalSettingsRef.get();
+const hashStringFNV1a = source => templateCompiler.hashStringFNV1a(source);
+const renderMarkdownToHtmlUncached = (...args) => templateCompiler.renderMarkdownToHtmlUncached(...args);
+const { buildTurnDepthMap, calculateDepthByTurns, prepareFinalTextForRender, fixEmoticonUrlsInMarkdown, extractSpeakableTextFromContentElement, replaceToolResultRanges } = createMessageTextPolicy({
+    getReferences: () => mainRendererReferences, escapeHtml, emoticonUrlFixer,
+});
+const { renderHtmlCacheStats, shouldBypassRenderHtmlCache, buildRenderSourceFingerprint, buildRenderHtmlCacheKey, getRenderHtmlCache, setRenderHtmlCache, clearTemplates, getRenderHtmlCacheStats } = createRenderTemplateCache(options, getSettings);
+const layout = createMessageLayoutCache({ getReferences: () => mainRendererReferences, visibilityOptimizer, buildRenderSourceFingerprint });
+const { refreshCachedScrollbarMetrics, computeMessageSourceSignature, recordKnownMessageHeight, applyKnownMessageHeight, refreshKnownMessageSignature, clearLayoutCache } = layout;
+const { toolResultFullContentMap, lazyToolContents, registerLazyTool, buildRenderTemplate, hydrateRenderTemplate, bindLazyTools, releaseLazyTools, releaseUnMountedHtml, cleanupToolResultFullContentForRoot } = createLazyToolRegistry({
+    surfaceId, contentProcessor, imageHandler, setContentAndProcessImages, getSettings,
+    hashStringFNV1a, renderMarkdownToHtmlUncached,
+    renderToolResultBlock: (...args) => templateCompiler.renderToolResultBlock(...args),
+});
 
 /**
  * A helper function to escape HTML special characters.
@@ -80,6 +116,10 @@ function injectEnhancedStyles() {
 function escapeHtml(text) {
     return contentProcessor.escapeHtml(text);
 }
+
+const TOOL_RESULT_DANGEROUS_HTML_REGEX = /<\s*\/?\s*(?:style|script|iframe|object|embed|link|meta|base|form|input|button|textarea|select|option|svg|math|canvas|video|audio|source|track|frame|frameset|html|head|body)\b/i;
+
+const renderSafeToolResultMarkdown = (...args) => templateCompiler.renderSafeToolResultMarkdown(...args);
 
 /**
  * Generates a unique ID for scoping CSS.
@@ -92,748 +132,108 @@ function generateUniqueId() {
     return `vcp-bubble-${timestampPart}${randomPart}`;
 }
 
-/**
- * Renders Mermaid diagrams found within a given container.
- * Finds placeholders, replaces them with the actual Mermaid code,
- * and then calls the Mermaid API to render them.
- * @param {HTMLElement} container The container element to search within.
- */
-async function renderMermaidDiagrams(container) {
-    const placeholders = Array.from(container.querySelectorAll('.mermaid-placeholder'));
-    if (placeholders.length === 0) return;
-
-    // Prepare elements for rendering
-    placeholders.forEach(placeholder => {
-        const code = placeholder.dataset.mermaidCode;
-        if (code) {
-            try {
-                // The placeholder div itself will become the mermaid container
-                let decodedCode = decodeURIComponent(code);
-                // 修复 AI 常用的“智能字符”导致的 Mermaid 语法错误
-                decodedCode = decodedCode.replace(/[—–－]/g, '--');
-                
-                placeholder.textContent = decodedCode;
-                placeholder.classList.remove('mermaid-placeholder');
-                placeholder.classList.add('mermaid');
-            } catch (e) {
-                console.error('Failed to decode mermaid code', e);
-                placeholder.textContent = '[Mermaid code decoding error]';
-            }
-        }
-    });
-
-    // Get the list of actual .mermaid elements to render
-    const elementsToRender = placeholders.filter(el => el.classList.contains('mermaid'));
-
-    if (elementsToRender.length > 0 && typeof mermaid !== 'undefined') {
-        // Initialize mermaid if it hasn't been already
-        mermaid.initialize({ startOnLoad: false });
-        
-        // 逐个渲染以防止单个图表错误导致所有图表显示错误
-        for (const el of elementsToRender) {
-            try {
-                await mermaid.run({ nodes: [el] });
-            } catch (error) {
-                console.error("Error rendering Mermaid diagram:", error);
-                const originalCode = el.textContent;
-                el.innerHTML = `<div class="mermaid-error">Mermaid 渲染错误: ${error.message}</div><pre>${escapeHtml(originalCode)}</pre>`;
-            }
-        }
-    }
+function setContentAndProcessImages(contentDiv, rawHtml, messageId) {
+    imageHandler.setContentAndProcessImages(contentDiv, detachStrayStyles(rawHtml, contentDiv), messageId);
 }
-
-/**
- * 应用单个正则规则到文本
- * @param {string} text - 输入文本
- * @param {Object} rule - 正则规则对象
- * @returns {string} 处理后的文本
- */
-function applyRegexRule(text, rule) {
-    if (!rule || !rule.findPattern || typeof text !== 'string') {
-        return text;
-    }
-
-    try {
-        // 使用 uiHelperFunctions.regexFromString 来解析正则表达式
-        let regex = null;
-        if (window.uiHelperFunctions && window.uiHelperFunctions.regexFromString) {
-            regex = window.uiHelperFunctions.regexFromString(rule.findPattern);
-        } else {
-            // 后备方案：手动解析
-            const regexMatch = rule.findPattern.match(/^\/(.+?)\/([gimuy]*)$/);
-            if (regexMatch) {
-                regex = new RegExp(regexMatch[1], regexMatch[2]);
-            } else {
-                regex = new RegExp(rule.findPattern, 'g');
-            }
-        }
-        
-        if (!regex) {
-            console.error('无法解析正则表达式:', rule.findPattern);
-            return text;
-        }
-        
-        // 应用替换（如果没有替换内容，则默认替换为空字符串）
-        return text.replace(regex, rule.replaceWith || '');
-    } catch (error) {
-        console.error('应用正则规则时出错:', rule.findPattern, error);
-        return text;
-    }
-}
-
-/**
- * 应用所有匹配的正则规则到文本（前端版本）
- * @param {string} text - 输入文本
- * @param {Array} rules - 正则规则数组
- * @param {string} role - 消息角色 ('user' 或 'assistant')
- * @param {number} depth - 消息深度（0 = 最新消息）
- * @returns {string} 处理后的文本
- */
-function applyFrontendRegexRules(text, rules, role, depth) {
-    if (!rules || !Array.isArray(rules) || typeof text !== 'string') {
-        return text;
-    }
-
-    let processedText = text;
-    
-    rules.forEach(rule => {
-        // 检查是否应该应用此规则
-        
-        // 1. 检查是否应用于前端
-        if (!rule.applyToFrontend) return;
-        
-        // 2. 检查角色
-        const shouldApplyToRole = rule.applyToRoles && rule.applyToRoles.includes(role);
-        if (!shouldApplyToRole) return;
-        
-        // 3. 检查深度（-1 表示无限制）
-        const minDepthOk = rule.minDepth === undefined || rule.minDepth === -1 || depth >= rule.minDepth;
-        const maxDepthOk = rule.maxDepth === undefined || rule.maxDepth === -1 || depth <= rule.maxDepth;
-        
-        if (!minDepthOk || !maxDepthOk) return;
-        
-        // 应用规则
-        processedText = applyRegexRule(processedText, rule);
-    });
-    
-    return processedText;
-}
-
-/**
- * Finds special VCP blocks (Tool Requests, Daily Notes) and transforms them
- * directly into styled HTML divs, bypassing the need for markdown code fences.
- * @param {string} text The text content.
- * @returns {string} The processed text with special blocks as HTML.
- */
-function transformSpecialBlocks(text) {
-    let processed = text;
-
-    // Process VCP Tool Results
-    processed = processed.replace(TOOL_RESULT_REGEX, (match, rawContent) => {
-        const content = rawContent.trim();
-        const lines = content.split('\n');
-
-        let toolName = 'Unknown Tool';
-        let status = 'Unknown Status';
-        const details = [];
-        let otherContent = [];
-        
-        let currentKey = null;
-        let currentValue = [];
-
-        lines.forEach(line => {
-            const kvMatch = line.match(/^-\s*([^:]+):\s*(.*)/);
-            if (kvMatch) {
-                if (currentKey) {
-                    const val = currentValue.join('\n').trim();
-                    if (currentKey === '工具名称') {
-                        toolName = val;
-                    } else if (currentKey === '执行状态') {
-                        status = val;
-                    } else {
-                        details.push({ key: currentKey, value: val });
-                    }
-                }
-                currentKey = kvMatch[1].trim();
-                currentValue = [kvMatch[2].trim()];
-            } else if (currentKey) {
-                currentValue.push(line);
-            } else if (line.trim() !== '') {
-                otherContent.push(line);
-            }
-        });
-
-        if (currentKey) {
-            const val = currentValue.join('\n').trim();
-            if (currentKey === '工具名称') {
-                toolName = val;
-            } else if (currentKey === '执行状态') {
-                status = val;
-            } else {
-                details.push({ key: currentKey, value: val });
-            }
-        }
-
-        // Add 'collapsible' class for the new functionality, default to collapsed
-        let html = `<div class="vcp-tool-result-bubble collapsible">`;
-        html += `<div class="vcp-tool-result-header">`;
-        html += `<span class="vcp-tool-result-label">VCP-ToolResult</span>`;
-        html += `<span class="vcp-tool-result-name">${escapeHtml(toolName)}</span>`;
-        html += `<span class="vcp-tool-result-status">${escapeHtml(status)}</span>`;
-        html += `<span class="vcp-result-toggle-icon"></span>`; // Toggle icon
-        html += `</div>`;
-
-        // Wrap details and footer in a new collapsible container
-        html += `<div class="vcp-tool-result-collapsible-content">`;
-
-        html += `<div class="vcp-tool-result-details">`;
-        details.forEach(({ key, value }) => {
-            const isMarkdownField = (key === '返回内容' || key === '内容' || key === 'Result' || key === '返回结果' || key === 'output');
-            const isImageUrl = typeof value === 'string' && value.match(/^https?:\/\/[^\s]+\.(jpeg|jpg|png|gif|webp)$/i);
-            let processedValue;
-
-            if (isImageUrl && (key === '可访问URL' || key === '返回内容' || key === 'url' || key === 'image')) {
-                processedValue = `<a href="${value}" target="_blank" rel="noopener noreferrer" title="点击预览"><img src="${value}" class="vcp-tool-result-image" alt="Generated Image"></a>`;
-            } else if (isMarkdownField && mainRendererReferences.markedInstance) {
-                try {
-                    // Use marked for markdown fields
-                    processedValue = mainRendererReferences.markedInstance.parse(value);
-                } catch (e) {
-                    console.error('Failed to parse markdown in tool result', e);
-                    processedValue = escapeHtml(value);
-                }
-            } else {
-                const urlRegex = /(https?:\/\/[^\s]+)/g;
-                processedValue = escapeHtml(value);
-                processedValue = processedValue.replace(urlRegex, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
-                
-                if (key === '返回内容') {
-                    processedValue = processedValue.replace(/###(.*?)###/g, '<strong>$1</strong>');
-                }
-            }
-
-            html += `<div class="vcp-tool-result-item">`;
-            html += `<span class="vcp-tool-result-item-key">${escapeHtml(key)}:</span> `;
-            const valueTag = (isMarkdownField && !isImageUrl) ? 'div' : 'span';
-            html += `<${valueTag} class="vcp-tool-result-item-value">${processedValue}</${valueTag}>`;
-            html += `</div>`;
-        });
-        html += `</div>`; // End of vcp-tool-result-details
-
-        if (otherContent.length > 0) {
-            const footerText = otherContent.join('\n');
-            let processedFooter;
-            if (mainRendererReferences.markedInstance) {
-                try {
-                    processedFooter = mainRendererReferences.markedInstance.parse(footerText);
-                } catch (e) {
-                    console.error('Failed to parse markdown in tool result footer', e);
-                    processedFooter = `<pre>${escapeHtml(footerText)}</pre>`;
-                }
-            } else {
-                processedFooter = `<pre>${escapeHtml(footerText)}</pre>`;
-            }
-            html += `<div class="vcp-tool-result-footer">${processedFooter}</div>`;
-        }
-
-        html += `</div>`; // End of vcp-tool-result-collapsible-content
-        html += `</div>`; // End of vcp-tool-result-bubble
-
-        return html;
-    });
-
-    // Process Tool Requests
-    processed = processed.replace(TOOL_REGEX, (match, content) => {
-        // Check if this is a DailyNote tool call with the 'create' command
-        const isDailyNoteCreate = /tool_name:\s*「始」\s*DailyNote\s*「末」/.test(content) &&
-                                  /command:\s*「始」\s*create\s*「末」/.test(content);
-
-        if (isDailyNoteCreate) {
-            // --- It's a DailyNote Tool, render it as a diary bubble ---
-            const maidRegex = /(?:maid|maidName):\s*「始」([^「」]*)「末」/;
-            const dateRegex = /Date:\s*「始」([^「」]*)「末」/;
-            const contentRegex = /Content:\s*「始」([\s\S]*?)「末」/;
-
-            const maidMatch = content.match(maidRegex);
-            const dateMatch = content.match(dateRegex);
-            const contentMatch = content.match(contentRegex);
-
-            const maid = maidMatch ? maidMatch[1].trim() : '';
-            const date = dateMatch ? dateMatch[1].trim() : '';
-            const diaryContent = contentMatch ? contentMatch[1].trim() : '[日记内容解析失败]';
-
-            let html = `<div class="maid-diary-bubble">`;
-            html += `<div class="diary-header">`;
-            html += `<span class="diary-title">Maid's Diary</span>`;
-            if (date) {
-                html += `<span class="diary-date">${escapeHtml(date)}</span>`;
-            }
-            html += `</div>`;
-            
-            if (maid) {
-                html += `<div class="diary-maid-info">`;
-                html += `<span class="diary-maid-label">Maid:</span> `;
-                html += `<span class="diary-maid-name">${escapeHtml(maid)}</span>`;
-                html += `</div>`;
-            }
-
-            let processedDiaryContent;
-            if (mainRendererReferences.markedInstance) {
-                try {
-                    processedDiaryContent = mainRendererReferences.markedInstance.parse(diaryContent);
-                } catch (e) {
-                    processedDiaryContent = escapeHtml(diaryContent);
-                }
-            } else {
-                processedDiaryContent = escapeHtml(diaryContent);
-            }
-            html += `<div class="diary-content">${processedDiaryContent}</div>`;
-            html += `</div>`;
-
-            return html;
-        } else {
-            // --- It's a regular tool call, render it normally ---
-            const toolNameRegex = /<tool_name>([\s\S]*?)<\/tool_name>|tool_name:\s*「始」([^「」]*)「末」/;
-            const toolNameMatch = content.match(toolNameRegex);
-
-            let toolName = 'Processing...';
-            if (toolNameMatch) {
-                let extractedName = (toolNameMatch[1] || toolNameMatch[2] || '').trim();
-                if (extractedName) {
-                    extractedName = extractedName.replace(/「始」|「末」/g, '').replace(/,$/, '').trim();
-                }
-                if (extractedName) {
-                    toolName = extractedName;
-                }
-            }
-
-            const escapedFullContent = escapeHtml(content);
-            return `<div class="vcp-tool-use-bubble">` +
-                   `<div class="vcp-tool-summary">` +
-                   `<span class="vcp-tool-label">VCP-ToolUse:</span> ` +
-                   `<span class="vcp-tool-name-highlight">${escapeHtml(toolName)}</span>` +
-                   `</div>` +
-                   `<div class="vcp-tool-details"><pre>${escapedFullContent}</pre></div>` +
-                   `</div>`;
-        }
-    });
-
-    // Process Daily Notes
-    processed = processed.replace(NOTE_REGEX, (match, rawContent) => {
-        const content = rawContent.trim();
-        const maidRegex = /Maid:\s*([^\n\r]*)/;
-        const dateRegex = /Date:\s*([^\n\r]*)/;
-        const contentRegex = /Content:\s*([\s\S]*)/;
-
-        const maidMatch = content.match(maidRegex);
-        const dateMatch = content.match(dateRegex);
-        const contentMatch = content.match(contentRegex);
-
-        const maid = maidMatch ? maidMatch[1].trim() : '';
-        const date = dateMatch ? dateMatch[1].trim() : '';
-        // The rest of the text after "Content:", or the full text if "Content:" is not found
-        const diaryContent = contentMatch ? contentMatch[1].trim() : content;
-
-        let html = `<div class="maid-diary-bubble">`;
-        html += `<div class="diary-header">`;
-        html += `<span class="diary-title">Maid's Diary</span>`;
-        if (date) {
-            html += `<span class="diary-date">${escapeHtml(date)}</span>`;
-        }
-        html += `</div>`;
-        
-        if (maid) {
-            html += `<div class="diary-maid-info">`;
-            html += `<span class="diary-maid-label">Maid:</span> `;
-            html += `<span class="diary-maid-name">${escapeHtml(maid)}</span>`;
-            html += `</div>`;
-        }
-
-        let processedDiaryContent;
-        if (mainRendererReferences.markedInstance) {
-            try {
-                processedDiaryContent = mainRendererReferences.markedInstance.parse(diaryContent);
-            } catch (e) {
-                processedDiaryContent = escapeHtml(diaryContent);
-            }
-        } else {
-            processedDiaryContent = escapeHtml(diaryContent);
-        }
-        html += `<div class="diary-content">${processedDiaryContent}</div>`;
-        html += `</div>`;
-
-        return html;
-    });
-
-    // Process VCP Thought Chains
-    const renderThoughtChain = (theme, rawContent) => {
-        const displayTheme = theme ? theme.trim() : "元思考链";
-        const content = rawContent.trim();
-        const escapedContent = escapeHtml(content);
-
-        let html = `<div class="vcp-thought-chain-bubble collapsible">`;
-        html += `<div class="vcp-thought-chain-header">`;
-        html += `<span class="vcp-thought-chain-icon">🧠</span>`;
-        html += `<span class="vcp-thought-chain-label">${escapeHtml(displayTheme)}</span>`;
-        html += `<span class="vcp-result-toggle-icon"></span>`;
-        html += `</div>`;
-
-        html += `<div class="vcp-thought-chain-collapsible-content">`;
-        
-        let processedContent;
-        if (mainRendererReferences.markedInstance) {
-            try {
-                processedContent = mainRendererReferences.markedInstance.parse(content);
-            } catch (e) {
-                processedContent = `<pre>${escapedContent}</pre>`;
-            }
-        } else {
-            processedContent = `<pre>${escapedContent}</pre>`;
-        }
-
-        html += `<div class="vcp-thought-chain-body">${processedContent}</div>`;
-        html += `</div>`; // End of vcp-thought-chain-collapsible-content
-        html += `</div>`; // End of vcp-thought-chain-bubble
-
-        return html;
-    };
-
-    processed = processed.replace(THOUGHT_CHAIN_REGEX, (match, theme, rawContent) => {
-        return renderThoughtChain(theme, rawContent);
-    });
-
-    // Process Conventional Thought Chains (<think>...</think>)
-    processed = processed.replace(CONVENTIONAL_THOUGHT_REGEX, (match, rawContent) => {
-        return renderThoughtChain("思维链", rawContent);
-    });
-
-    return processed;
-}
-
-/**
- * Transforms user's "clicked button" indicators into styled bubbles.
- * @param {string} text The text content.
- * @returns {string} The processed text.
- */
-function transformUserButtonClick(text) {
-    return text.replace(BUTTON_CLICK_REGEX, (match, content) => {
-        const escapedContent = escapeHtml(content.trim());
-        return `<span class="user-clicked-button-bubble">${escapedContent}</span>`;
-    });
-}
-
-function transformVCPChatCanvas(text) {
-    return text.replace(CANVAS_PLACEHOLDER_REGEX, () => {
-        // Use a div for better block-level layout and margin behavior
-        return `<div class="vcp-chat-canvas-placeholder">Canvas协同中<span class="thinking-indicator-dots">...</span></div>`;
-    });
-}
-
-/**
- * Extracts <style> tags from content, scopes the CSS, and injects it into the document head.
- * @param {string} content - The raw message content string.
- * @param {string} scopeId - The unique ID for scoping.
- * @returns {{processedContent: string, styleInjected: boolean}} The content with <style> tags removed, and a flag indicating if styles were injected.
- */
-function processAndInjectScopedCss(content, scopeId) {
-    let cssContent = '';
-    let styleInjected = false;
-
-    const processedContent = content.replace(STYLE_REGEX, (match, css) => {
-        cssContent += css.trim() + '\n';
-        return ''; // Remove style tags from the content
-    });
-
-    if (cssContent.length > 0) {
-        try {
-            const scopedCss = contentProcessor.scopeCss(cssContent, scopeId);
-            
-            const styleElement = document.createElement('style');
-            styleElement.type = 'text/css';
-            styleElement.setAttribute('data-vcp-scope-id', scopeId);
-            styleElement.textContent = scopedCss;
-            document.head.appendChild(styleElement);
-            styleInjected = true;
-            
-            console.debug(`[ScopedCSS] Injected scoped styles for ID: #${scopeId}`);
-        } catch (error) {
-            console.error(`[ScopedCSS] Failed to scope or inject CSS for ID: ${scopeId}`, error);
-        }
-    }
-
-    return { processedContent, styleInjected };
-}
-
-
-/**
- * Wraps raw HTML documents in markdown code fences if they aren't already.
- * An HTML document is identified by the `<!DOCTYPE html>` declaration.
- * @param {string} text The text content.
- * @returns {string} The processed text.
- */
-/**
- * Wraps raw HTML documents in markdown code fences if they aren't already.
- * 🟢 跳过「始」「末」标记内的 HTML，防止工具调用参数被错误封装
- */
-function ensureHtmlFenced(text) {
-    const doctypeTag = '<!DOCTYPE html>';
-    const htmlCloseTag = '</html>';
-    const lowerText = text.toLowerCase();
-
-    // 已在代码块中，不处理
-    if (HTML_FENCE_CHECK_REGEX.test(text)) {
-        return text;
-    }
-
-    // 快速检查：没有 doctype 直接返回
-    if (!lowerText.includes(doctypeTag.toLowerCase())) {
-        return text;
-    }
-
-    // 🟢 构建「始」「末」保护区域
-    const protectedRanges = [];
-    const START_MARKER = '「始」';
-    const END_MARKER = '「末」';
-    let searchStart = 0;
-    
-    while (true) {
-        const startPos = text.indexOf(START_MARKER, searchStart);
-        if (startPos === -1) break;
-        
-        const endPos = text.indexOf(END_MARKER, startPos + START_MARKER.length);
-        if (endPos === -1) {
-            // 未闭合的「始」，保护到文本末尾（流式传输场景）
-            protectedRanges.push({ start: startPos, end: text.length });
-            break;
-        }
-        
-        protectedRanges.push({ start: startPos, end: endPos + END_MARKER.length });
-        searchStart = endPos + END_MARKER.length;
-    }
-    
-    // 🟢 检查位置是否在保护区域内
-    const isProtected = (index) => {
-        return protectedRanges.some(range => index >= range.start && index < range.end);
-    };
-
-    let result = '';
-    let lastIndex = 0;
-    
-    while (true) {
-        const startIndex = text.toLowerCase().indexOf(doctypeTag.toLowerCase(), lastIndex);
-
-        result += text.substring(lastIndex, startIndex === -1 ? text.length : startIndex);
-
-        if (startIndex === -1) break;
-
-        const endIndex = text.toLowerCase().indexOf(htmlCloseTag.toLowerCase(), startIndex + doctypeTag.length);
-        
-        if (endIndex === -1) {
-            result += text.substring(startIndex);
-            break;
-        }
-
-        const block = text.substring(startIndex, endIndex + htmlCloseTag.length);
-
-        // 🔴 核心修复：如果在「始」「末」保护区内，直接添加不封装
-        if (isProtected(startIndex)) {
-            result += block;
-            lastIndex = endIndex + htmlCloseTag.length;
-            continue;
-        }
-
-        // 正常逻辑：检查是否已在代码块内
-        const fencesInResult = (result.match(/```/g) || []).length;
-
-        if (fencesInResult % 2 === 0) {
-            result += `\n\`\`\`html\n${block}\n\`\`\`\n`;
-        } else {
-            result += block;
-        }
-
-        lastIndex = endIndex + htmlCloseTag.length;
-    }
-
-    return result;
-}
-
-
-/**
- * Removes leading whitespace from lines that appear to be HTML tags,
- * as long as they are not inside a fenced code block. This prevents
- * the markdown parser from misinterpreting indented HTML as an indented code block.
- * @param {string} text The text content.
- * @returns {string} The processed text.
- */
-function deIndentHtml(text) {
-    const lines = text.split('\n');
-    let inFence = false;
-    return lines.map(line => {
-        if (line.trim().startsWith('```')) {
-            inFence = !inFence;
-            return line;
-        }
-        
-        // 🟢 新增：如果行内包含 <img>，不要拆分它
-        if (!inFence && line.includes('<img')) {
-            return line; // 保持原样
-        }
-        
-        if (!inFence && /^\s+<(!|[a-zA-Z])/.test(line)) {
-            return line.trimStart();
-        }
-        return line;
-    }).join('\n');
-}
-
-
-/**
- * 根据对话轮次计算消息的深度。
- * @param {string} messageId - 目标消息的ID。
- * @param {Array<Message>} history - 完整的聊天记录数组。
- * @returns {number} - 计算出的深度（0代表最新一轮）。
- */
-function calculateDepthByTurns(messageId, history) {
-    const turns = [];
-    for (let i = history.length - 1; i >= 0; i--) {
-        if (history[i].role === 'assistant') {
-            const turn = { assistant: history[i], user: null };
-            if (i > 0 && history[i - 1].role === 'user') {
-                turn.user = history[i - 1];
-                i--;
-            }
-            turns.push(turn); // ✅ 使用 push
-        } else if (history[i].role === 'user') {
-            turns.push({ assistant: null, user: history[i] });
-        }
-    }
-    turns.reverse(); // ✅ 最后反转一次
-    
-    const turnIndex = turns.findIndex(t =>
-        (t.assistant?.id === messageId) || (t.user?.id === messageId)
-    );
-    return turnIndex !== -1 ? (turns.length - 1 - turnIndex) : 0;
-}
-
 
 /**
  * A helper function to preprocess the full message content string before parsing.
  * @param {string} text The raw text content.
  * @returns {string} The processed text.
  */
-function preprocessFullContent(text, settings = {}, messageRole = 'assistant', depth = 0) {
-    // 🟢 新增：第一层修复 - Markdown 图片语法修复
-    text = fixEmoticonUrlsInMarkdown(text);
+const preprocessFullContent = (...args) => templateCompiler.preprocessFullContent(...args);
 
-    // 🔴 关键安全修复：将「始」和「末」之间的内容视为纯文本并进行 HTML 转义
-    // 这样可以防止工具调用参数中的 HTML 被执行。
-    // 注意：这里我们只处理不在工具请求块（<<<[TOOL_REQUEST]>>>）内的标记，
-    // 因为 transformSpecialBlocks 会处理工具块内的转义，避免双重转义。
-    // 但为了简单起见，我们先注释掉这一行，让 transformSpecialBlocks 统一处理，
-    // 或者确保 transformSpecialBlocks 能够处理未转义的原始文本。
-    // 实际上，processStartEndMarkers 在流式传输中非常重要。
-    // 我们将其移动到 transformSpecialBlocks 之后，或者只对非工具块内容应用。
-    
-    // 暂时保留，但我们需要意识到双重转义风险。
-    text = contentProcessor.processStartEndMarkers(text);
-    
-    // 一次性处理 Mermaid（合并两种情况）
-    text = text.replace(MERMAID_CODE_REGEX, (match, lang, code) => {
-        const tempEl = document.createElement('textarea');
-        tempEl.innerHTML = code;
-        const encodedCode = encodeURIComponent(tempEl.value.trim());
-        return `<div class="mermaid-placeholder" data-mermaid-code="${encodedCode}"></div>`;
-    });
-    
-    text = text.replace(MERMAID_FENCE_REGEX, (match, lang, code) => {
-        const encodedCode = encodeURIComponent(code.trim());
-        return `<div class="mermaid-placeholder" data-mermaid-code="${encodedCode}"></div>`;
-    });
-
-    // 🔴 关键修复：在提取代码块之前先处理缩进
-    // 这样 deIndentMisinterpretedCodeBlocks 才能正确识别代码围栏
-    text = contentProcessor.deIndentMisinterpretedCodeBlocks(text);
-    text = deIndentHtml(text);
-    
-    // 保护代码块（优化：只在需要时创建 Map）
-    let codeBlockMap = null;
-    let placeholderId = 0;
-    
-    // Use a lookahead to test without consuming the match
-    const hasCodeBlocks = /```/.test(text);
-    
-    if (hasCodeBlocks) {
-        codeBlockMap = new Map();
-        text = text.replace(CODE_FENCE_REGEX, (match) => {
-            const placeholder = `__VCP_CODE_BLOCK_PLACEHOLDER_${placeholderId}__`;
-            codeBlockMap.set(placeholder, match);
-            placeholderId++;
-            return placeholder;
-        });
-    }
-
-    // The order of the remaining operations is critical.
-    text = contentProcessor.deIndentToolRequestBlocks(text);
-    text = transformSpecialBlocks(text);
-    text = ensureHtmlFenced(text);
-    
-    // 批量应用内容处理器（减少函数调用）
-    text = contentProcessor.applyContentProcessors(text);
-
-    // 恢复代码块
-    if (codeBlockMap) {
-        for (const [placeholder, block] of codeBlockMap.entries()) {
-            // Use a function for replacement to handle special characters in the block
-            text = text.replace(placeholder, () => block);
-        }
-    }
-
-    return text;
+function clearRenderHtmlCache() {
+    clearTemplates();
+    clearLayoutCache();
 }
 
-/**
- * 🟢 在 Markdown 文本中修复表情包URL
- * 处理 ![alt](url) 和 <img src="url"> 两种形式
- */
-function fixEmoticonUrlsInMarkdown(text) {
-    if (!text || typeof text !== 'string') return text;
-    
-    // 1. 修复 Markdown 图片语法: ![alt](url)
-    text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (match, alt, url) => {
-        if (emoticonUrlFixer && emoticonUrlFixer.fixEmoticonUrl) {
-            const fixedUrl = emoticonUrlFixer.fixEmoticonUrl(url);
-            if (fixedUrl !== url) {
-                console.debug(`[PreprocessFix] Markdown图片: ${url} → ${fixedUrl}`);
-            }
-            return `![${alt}](${fixedUrl})`;
+function renderMarkdownToHtml(text, options = {}) {
+    if (isContextCheckpoint(options.message)) {
+        const meta = options.message.contextCompaction;
+        const fidelity = meta.fidelity;
+        const fidelityBadge = fidelity && Number.isFinite(fidelity.total) && fidelity.total > 0
+            ? ` · 标识符 ${fidelity.preserved}/${fidelity.total}${fidelity.total > fidelity.preserved ? ' ⚠' : ''}`
+            : '';
+        const continuity = meta.continuity;
+        const continuityBadge = continuity?.applicable && continuity.windows > 0
+            ? ` · 未决 ${continuity.anchors.preserved}/${continuity.anchors.total}${continuity.openIssuesDropped || continuity.anchors.preserved < continuity.anchors.total ? ' ⚠' : ''}`
+            : '';
+        const summary = `上下文智能压缩 · ${meta.sourceCount || 0} 条历史 · ${meta.diaries?.length || 0} 篇日记${fidelityBadge}${continuityBadge}`;
+        const auditLines = [];
+        if (fidelity && Number.isFinite(fidelity.total) && fidelity.total > fidelity.preserved) {
+            const samples = [
+                ...(fidelity.missing?.path || []),
+                ...(fidelity.missing?.hash || []),
+                ...(fidelity.missing?.url || []),
+            ];
+            auditLines.push(`标识符缺失 ${fidelity.total - fidelity.preserved}/${fidelity.total}：${samples.slice(0, 8).join('、')}${samples.length > 8 ? ' …' : ''}`);
         }
-        return match;
-    });
-    
-    // 2. 修复 HTML img 标签: <img src="url" ...>
-    text = text.replace(/<img([^>]*?)src=["']([^"']+)["']([^>]*?)>/gi, (match, before, url, after) => {
-        if (emoticonUrlFixer && emoticonUrlFixer.fixEmoticonUrl) {
-            const fixedUrl = emoticonUrlFixer.fixEmoticonUrl(url);
-            if (fixedUrl !== url) {
-                console.debug(`[PreprocessFix] HTML图片: ${url} → ${fixedUrl}`);
+        if (continuity?.applicable && continuity.windows > 0) {
+            if (continuity.openIssuesDropped) {
+                auditLines.push(`旧快照有 ${continuity.windows} 个未决窗口，新快照未再出现未决标记（可能已解决或被丢弃）`);
             }
-            return `<img${before}src="${fixedUrl}"${after}>`;
+            if (continuity.anchors.total > continuity.anchors.preserved) {
+                auditLines.push(`未决项标识符未承接：${continuity.anchors.missing.slice(0, 8).join('、')}`);
+            }
         }
-        return match;
-    });
-    
-    return text;
+        const auditHtml = auditLines.length
+            ? `<div class="vcp-context-checkpoint-audit">${auditLines.map(line => `<div class="vcp-context-checkpoint-audit-line">${escapeHtml(line)}</div>`).join('')}</div>`
+            : '';
+        const body = escapeHtml(String(options.message.content || '')).replace(/\r\n?|\n/g, '&#10;');
+        return `<details class="vcp-context-checkpoint" data-vcp-block-type="context-checkpoint" data-vcp-preserve-children="true"><summary data-vcp-system-control="true">${escapeHtml(summary)}</summary><div class="vcp-context-checkpoint-body">${auditHtml}${body}</div></details>`;
+    }
+    const markedInstance = mainRendererReferences.markedInstance;
+    if (!markedInstance) return escapeHtml(text);
+
+    if (shouldBypassRenderHtmlCache(text)) {
+        renderHtmlCacheStats.skips += 1;
+        return renderMarkdownToHtmlUncached(text, options);
+    }
+
+    const cacheKey = buildRenderHtmlCacheKey(text, options);
+    const cachedTemplate = getRenderHtmlCache(cacheKey);
+    if (cachedTemplate !== null) {
+        return hydrateRenderTemplate(cachedTemplate);
+    }
+
+    renderHtmlCacheStats.misses += 1;
+    // Scoped CSS extraction/injection happens at the caller before this pure
+    // template stage. Media, events and scripts are still processed after mount.
+    const template = buildRenderTemplate(text, options);
+    setRenderHtmlCache(cacheKey, template);
+    return hydrateRenderTemplate(template);
 }
+
+const parseStreamTailMarkdown = createStreamTailRenderer({
+    getReferences: () => mainRendererReferences,
+    getCompiler: () => templateCompiler,
+    escapeHtml, replaceToolResultRanges, renderMarkdownToHtmlUncached,
+});
+const { scheduleMessagePretextEstimate, cancelPretextEstimate } = createPretextEstimateQueue(() => mainRendererReferences);
+
+function prepareHostedMessage(segments, item, depth) {
+    return prepareHostedAssistantSegments(segments, (source, cssChunks) => {
+        const { text } = prepareFinalTextForRender(item.dataset.messageId, source, 'assistant', null, depth);
+        return processAssistantScopedHtmlContent(text, item.id, null, { injectStyles: false, cssChunks });
+    }, chunks => commitMessageStyles(chunks, item.id, item));
+}
+
+const { handleToolResultDeleteClick, inspectMessageContextVisibility, setMessageContextItemsVisibility } = createMessageContextVisibility({
+    getReferences: () => mainRendererReferences, isDisposed: () => rendererDisposed,
+    streamManager, hashStringFNV1a, lazyToolContents, refreshSignature: refreshKnownMessageSignature,
+    updateMessageUI: (...args) => messageRenderer.updateMessageUI(...args), updateMessageContent,
+});
 
 /**
  * @typedef {Object} Message
  * @property {'user'|'assistant'|'system'} role
  * @property {string} content
  * @property {number} timestamp
- * @property {string} [id] 
+ * @property {string} [id]
  * @property {boolean} [isThinking]
  * @property {Array<{type: string, src: string, name: string}>} [attachments]
- * @property {string} [finishReason] 
+ * @property {string} [finishReason]
  * @property {boolean} [isGroupMessage] // New: Indicates if it's a group message
  * @property {string} [agentId] // New: ID of the speaking agent in a group
  * @property {string} [name] // New: Name of the speaking agent in a group (can override default role name)
@@ -841,101 +241,566 @@ function fixEmoticonUrlsInMarkdown(text) {
  * @property {string} [avatarColor] // New: Specific avatar color for this message
  */
 
-
 /**
  * @typedef {Object} CurrentSelectedItem
  * @property {string|null} id - Can be agentId or groupId
- * @property {'agent'|'group'|null} type 
+ * @property {'agent'|'group'|null} type
  * @property {string|null} name
  * @property {string|null} avatarUrl
  * @property {object|null} config - Full config of the selected item
  */
 
+let mainRendererReferences = null;
 
-let mainRendererReferences = {
-    currentChatHistoryRef: { get: () => [], set: () => {} }, // Ref to array
-    currentSelectedItemRef: { get: () => ({ id: null, type: null, name: null, avatarUrl: null, config: null }), set: () => {} }, // Ref to object
-    currentTopicIdRef: { get: () => null, set: () => {} }, // Ref to string/null
-    globalSettingsRef: { get: () => ({ userName: '用户', userAvatarUrl: 'assets/default_user_avatar.png', userAvatarCalculatedColor: null }), set: () => {} }, // Ref to object
+let rendererDisposed = false;
+let offscreenWindow = null;
 
-    chatMessagesDiv: null,
-    electronAPI: null,
-    markedInstance: null,
-    uiHelper: {
-        scrollToBottom: () => {},
-        openModal: () => {},
-        autoResizeTextarea: () => {},
-        // ... other uiHelper functions ...
-    },
-    summarizeTopicFromMessages: async () => "",
-    handleCreateBranch: () => {},
-    // activeStreamingMessageId: null, // ID of the message currently being streamed - REMOVED
-};
+let renderWorkerClient = null;
 
+function observeRenderedMessage(item) {
+    visibilityOptimizer.observeMessage(item);
+    offscreenWindow?.observe(item);
+}
+const historyIndexByArray = new WeakMap();
 
-function removeMessageById(messageId, saveHistory = false) {
-    const item = mainRendererReferences.chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
+function findMessageInHistory(history, id) {
+    if (!Array.isArray(history) || !id) return undefined;
+    let map = historyIndexByArray.get(history);
+    if (!map || map.size !== history.length) {
+        map = new Map();
+        for (const msg of history) {
+            if (msg?.id) map.set(msg.id, msg);
+        }
+        historyIndexByArray.set(history, map);
+    }
+    return map.get(id);
+}
+
+function canEvictMessage(item, evictContext = null) {
+    const id = item.dataset.messageId;
+    if (item.classList.contains('streaming')
+        || item.classList.contains('thinking')
+        || item.classList.contains('editing')
+        || item.classList.contains('message-item-editing')
+        || item.classList.contains('side-chat-editing')
+        || item.dataset.vcpAttachmentSorting === 'true'
+        || item.dataset.vcpHeavyActivating === 'true') return false;
+    if (item.hasAttribute('contenteditable') && item.getAttribute('contenteditable') !== 'false') return false;
+    const history = mainRendererReferences.currentChatHistoryRef.get();
+    const model = findMessageInHistory(history, id);
+    if (!model || model.isThinking || streamManager.isMessageActive?.(id)) return false;
+    const content = item.getElementsByClassName('md-content')[0];
+    if (!content || content.dataset.vcpOffscreenReady !== 'true') return false;
+    if (content.hasAttribute('contenteditable') && content.getAttribute('contenteditable') !== 'false') return false;
+    const activeEl = evictContext && 'activeElement' in evictContext
+        ? evictContext.activeElement
+        : (item.ownerDocument.activeElement !== item.ownerDocument.body ? item.ownerDocument.activeElement : null);
+    if (activeEl && item.contains(activeEl)) return false;
+    if (content.getElementsByTagName('textarea').length > 0
+        || content.getElementsByTagName('input').length > 0
+        || content.getElementsByTagName('select').length > 0
+        || content.getElementsByTagName('iframe').length > 0
+        || content.getElementsByTagName('canvas').length > 0
+        || content.getElementsByTagName('video').length > 0
+        || content.getElementsByTagName('audio').length > 0
+        || content.getElementsByTagName('script').length > 0
+        || content.getElementsByClassName('preview-mode').length > 0) return false;
+
+    const details = content.getElementsByTagName('details');
+    for (let i = 0; i < details.length; i++) {
+        if (details[i].open) return false;
+    }
+    const thoughts = content.getElementsByClassName('vcp-thought-chain-bubble');
+    for (let i = 0; i < thoughts.length; i++) {
+        if (thoughts[i].classList.contains('expanded')) return false;
+    }
+    if (content.getElementsByClassName('vcp-tool-summary-microcard').length > 0) return false;
+    const mermaids = content.getElementsByClassName('mermaid-viewer');
+    for (let i = 0; i < mermaids.length; i++) {
+        const scale = mermaids[i].dataset?.scale;
+        if (scale && scale !== '1') return false;
+    }
+
+    if (content.dataset.vcpUnsafeSource === undefined) {
+        const source = typeof model.content === 'string' ? model.content : model.content?.text || '';
+        const unsafe = /<\s*(?:script|canvas|iframe|video|audio)\b/i.test(source) || /\son[a-z]+\s*=/i.test(source);
+        content.dataset.vcpUnsafeSource = unsafe ? '1' : '0';
+        content.dataset.vcpMaybeEditable = /contenteditable/i.test(source) ? '1' : '0';
+    }
+    if (content.dataset.vcpUnsafeSource === '1') return false;
+    if (content.dataset.vcpMaybeEditable === '1'
+        && item.querySelector('[contenteditable]:not([contenteditable="false"])')) return false;
+
+    if (item.dataset.vcpHasInnerScroll === '1') {
+        if (content.scrollTop || content.scrollLeft) return false;
+        const pres = content.getElementsByTagName('pre');
+        for (let i = 0; i < pres.length; i++) {
+            if (pres[i].scrollTop || pres[i].scrollLeft) return false;
+        }
+        const viewports = content.getElementsByClassName('mermaid-viewer-viewport');
+        for (let i = 0; i < viewports.length; i++) {
+            if (viewports[i].scrollTop || viewports[i].scrollLeft) return false;
+        }
+    }
+    // Legacy disclosures have no persisted presentation keys. Preserve their state.
+    if (content.dataset.vcpToolPresentation === 'legacy' && content.getElementsByClassName('expanded').length > 0) return false;
+    if (evictContext && 'selection' in evictContext) {
+        const selection = evictContext.selection;
+        if (selection) {
+            for (let i = 0; i < selection.rangeCount; i++) {
+                if (selection.getRangeAt(i).intersectsNode(item)) return false;
+            }
+        }
+    } else {
+        const selection = item.ownerDocument.defaultView.getSelection?.();
+        if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+            for (let i = 0; i < selection.rangeCount; i++) {
+                if (selection.getRangeAt(i).intersectsNode(item)) return false;
+            }
+        }
+    }
+    return true;
+}
+function evictMessageContent(item) {
+    const content = item.querySelector('.md-content');
+    toolPresentation?.capture(content);
+    content._vcpRenderRevision = (Number(content._vcpRenderRevision) || 0) + 1;
+    delete content.dataset.vcpOffscreenReady;
+    delete item._vcp_activateHeavy;
+    delete item._vcp_process;
+    cleanupMessageDomResources(item, item.dataset.messageId, { preserveShell: true });
+}
+async function restoreMessageContent(item, isValid) {
+    const content = item.querySelector('.md-content');
+    const root = item.closest('[data-vcp-projectforge-root]') || mainRendererReferences.chatMessagesDiv;
+    const session = getActiveRenderSessionId(root);
+    const revision = content._vcpRenderRevision;
+    const model = mainRendererReferences.currentChatHistoryRef.get().find(message => message.id === item.dataset.messageId);
+    if (!model) throw new Error('Message no longer belongs to the current projection');
+    const valid = () => isValid() && content._vcpRenderRevision === revision && isRenderSessionActive(session);
+    const settings = mainRendererReferences.globalSettingsRef.get();
+    const depth = calculateDepthByTurns(model.id, mainRendererReferences.currentChatHistoryRef.get());
+    const renderOptions = { message: model, settings, messageRole: model.role, depth };
+    let html;
+    if (model.role === 'assistant' && Array.isArray(model.assistantSegments)) {
+        const prepared = prepareHostedMessage(model.assistantSegments, item, depth);
+        html = await renderHostedHistoryTemplate(prepared, item.ownerDocument, renderOptions, root, session, model, valid);
+    } else {
+        let { text } = prepareFinalTextForRender(model.id, model.content, model.role, null, depth);
+        if (model.role === 'assistant') text = processAssistantScopedHtmlContent(text, item.id, item);
+        html = await renderHistoryTemplate(text, renderOptions, root, session, model, valid);
+    }
+    if (!valid()) { releaseUnMountedHtml(html); return; }
+    if (html === null) throw new Error('Render settings changed during offscreen restoration');
+    delete item.dataset.vcpHeavyActivated;
+    delete content.dataset.vcpHeavyActivated;
+    visibilityOptimizer.observeMessage(item);
+    await renderPostProcessedHtml(content, html, {
+        messageId: model.id, message: model, renderSessionId: session,
+        includeAttachments: true, runHeavy: true,
+    });
+    if (isValid()) {
+        if (typeof visibilityOptimizer.recheckMessageVisibility === 'function') {
+            visibilityOptimizer.recheckMessageVisibility(item);
+        } else {
+            visibilityOptimizer.recheckVisibility?.();
+        }
+    }
+}
+let templateCompiler = null;
+
+function renderHostedHistoryTemplate(prepared, document, renderOptions, root, session, message, isValid) {
+    const sync = () => renderHostedAssistantSegments(prepared, text => renderMarkdownToHtml(text, renderOptions), document);
+    if (prepared.some(s => s.tool_call_draft) || !prepared.some(segment => segment.content && !Array.isArray(segment.tool_calls))) return sync();
+    const text = JSON.stringify(prepared.map(segment => Array.isArray(segment.tool_calls) ? null : segment.content));
+    return renderHistoryTemplate(text, renderOptions, root, session, message, isValid, { prepared, document, sync });
+}
+
+async function renderHistoryTemplate(text, renderOptions, root, session, message, isValid = () => true, hosted = null) {
+    const renderSync = hosted?.sync || (() => renderMarkdownToHtml(text, renderOptions));
+    const parser = mainRendererReferences.markedInstance;
+    // Only the shared policy has an explicit cross-thread equivalence contract.
+    if (!renderWorkerClient || options.contentProcessor || options.emoticonUrlFixer
+        || (mainRendererReferences.flowlockProtocol
+            && mainRendererReferences.flowlockProtocol !== mainRendererReferences.realm.flowlockProtocol)
+        || parser?.constructor?.name !== 'Marked'
+        || parser.defaults?.renderer
+        || (parser.defaults?.tokenizer && !hasOnlyMarkdownPolicyTokenizer(parser))
+        || parser.defaults?.hooks
+        || parser.defaults?.walkTokens || parser.defaults?.extensions
+        || isContextCheckpoint(message)
+        || shouldBypassRenderHtmlCache(text)) {
+        return renderSync();
+    }
+    const key = hosted
+        ? `hosted|${buildRenderHtmlCacheKey(text, renderOptions)}|${buildRenderSourceFingerprint(JSON.stringify(hosted.prepared.map(segment => segment.tool_calls ?? null)))}`
+        : buildRenderHtmlCacheKey(text, renderOptions);
+    const cached = getRenderHtmlCache(key);
+    if (cached) {
+        renderOptions.workerCompiled = true;
+        return hydrateRenderTemplate(cached);
+    }
+    const settingsIdentity = JSON.stringify(mainRendererReferences.globalSettingsRef.get());
+    const selectionIdentity = JSON.stringify(mainRendererReferences.currentSelectedItemRef.get());
+    const wasPresent = mainRendererReferences.currentChatHistoryRef.get().some(item => item.id === message.id);
+    const originalContent = JSON.stringify(message.content);
+    const originalSegments = hosted && JSON.stringify(message.assistantSegments);
+    const bridge = mainRendererReferences.pretextBridge;
+    const width = hosted ? 0 : root.clientWidth;
+    const measure = width > 0 ? bridge?.getMeasurementOptions?.('body', width) || null : null;
+    const result = await renderWorkerClient.submit(root, {
+        text, hosted: Boolean(hosted), settings: { enableAiMessageButtons: renderOptions.settings?.enableAiMessageButtons },
+        role: renderOptions.messageRole,
+        depth: renderOptions.depth, markdown: markdownWorkerOptions(parser),
+        flowlock: Boolean(mainRendererReferences.flowlockProtocol),
+        emoticons: /!\[|<img\b/i.test(text) ? emoticonUrlFixer.snapshot?.() || [] : [],
+        measure,
+    });
+    const latest = mainRendererReferences.currentChatHistoryRef.get().find(item => item.id === message.id);
+    if (rendererDisposed || !isValid() || !isRenderSessionActive(session)
+        || settingsIdentity !== JSON.stringify(mainRendererReferences.globalSettingsRef.get())
+        || selectionIdentity !== JSON.stringify(mainRendererReferences.currentSelectedItemRef.get())
+        || (wasPresent && !latest)
+        || (latest && (JSON.stringify(latest.content) !== originalContent
+            || (hosted && JSON.stringify(latest.assistantSegments) !== originalSegments)))) return null;
+    if (!result) return renderSync();
+    const document = hosted?.document || root.ownerDocument;
+    const compileParts = slot => slot.isolatedDomains
+        ? composeToolBatchHtml(slot.parts, part => part, document)
+        : slot.parts[0] || '';
+    const html = hosted
+        ? renderHostedAssistantSegments(hosted.prepared.map((segment, index) => result.slots[index] === null
+            ? segment : { content: compileParts(result.slots[index]) }), part => part, document)
+        : compileParts(result);
+    const template = { html, tools: result.tools };
+    renderOptions.workerCompiled = true;
+    renderOptions.estimatedHeight = result.estimatedHeight;
+    renderHtmlCacheStats.misses++;
+    setRenderHtmlCache(key, template);
+    return hydrateRenderTemplate(template);
+}
+let contentRuntime = null;
+let rendererListenerDisposers = [];
+let toolPresentation = null;
+let chartEmbedHost = null;
+let summaryViewer = null;
+let unregisterTransferDropZone = null;
+function disposeRendererListeners() {
+    floorSyncGeneration += 1;
+    floorSyncScheduled = false;
+    unregisterTransferDropZone?.();
+    unregisterTransferDropZone = null;
+    summaryViewer?.closeMicrocard?.();
+    chartEmbedHost?.dispose();
+    chartEmbedHost = null;
+    toolPresentation?.dispose();
+    toolPresentation = null;
+    rendererListenerDisposers.splice(0).reverse().forEach(dispose => { try { dispose(); } catch (error) { console.warn('[MessageRenderer] listener dispose failed:', error); } });
+}
+function scheduleFloorProjection() {
+    if (floorSyncScheduled || rendererDisposed) return;
+    const generation = floorSyncGeneration;
+    floorSyncScheduled = true;
+    queueMicrotask(() => {
+        if (generation !== floorSyncGeneration) return;
+        floorSyncScheduled = false;
+        if (rendererDisposed) return;
+        const root = mainRendererReferences?.chatMessagesDiv;
+        if (!root?.isConnected) return;
+        projectFloorNumbers(root, mainRendererReferences.currentChatHistoryRef?.get());
+    });
+}
+function disposeRendererResources() {
+    rendererDisposed = true;
+    cancelDiagramRepairs();
+    invalidateRenderSession();
+    mainRendererReferences?.chatMessagesDiv?.querySelectorAll?.(':scope > .message-item').forEach(item => {
+        cleanupMessageDomResources(item);
+    });
+    disposeAnimations();
+    summaryViewer?.dispose?.();
+    summaryViewer = null;
+    offscreenWindow?.destroy();
+    renderWorkerClient?.dispose();
+    disposeRendererListeners();
+    projectForgeTopicSurface.dispose();
+    clearRenderHtmlCache();
+    lazyToolContents.clear();
+    toolResultFullContentMap.clear();
+    contentProcessor.dispose?.();
+    middleClickHandler.dispose?.();
+    contextMenu.dispose?.();
+    imageHandler.dispose?.();
+    visibilityOptimizer.destroyVisibilityOptimizer?.();
+
+    disposeScopedStyles();
+    avatarPresenter.dispose();
+}
+async function disposeRootResources(root) {
+    if (!root?.querySelectorAll) return;
+    projectForgeTopicSurface.clear(root);
+    invalidateRenderSession(root);
+    await renderTaskOwner.dispose(root);
+    root.querySelectorAll('.message-item').forEach(item => cleanupMessageDomResources(item, item.dataset?.messageId || null));
+    root.replaceChildren();
+}
+function ownRendererListener(target, type, handler, options) {
+    target.addEventListener(type, handler, options);
+    rendererListenerDisposers.push(() => target.removeEventListener(type, handler, options));
+}
+
+const renderSessionAuthority = createRenderSessionAuthority({
+    resolveDefaultRoot: () => mainRendererReferences?.chatMessagesDiv || null,
+});
+const renderTaskOwner = createSurfaceTaskOwner();
+const sessionRemovedIdsByRoot = new WeakMap();
+
+function invalidateRenderSession(root = null) {
+    const ownerRoot = root || mainRendererReferences?.chatMessagesDiv || null;
+    if (ownerRoot) {
+        sessionRemovedIdsByRoot.delete(ownerRoot);
+        // Navigation/teardown must never leave a retained root visually hidden.
+        delete ownerRoot.dataset.vcpHistoryPresentation;
+        ownerRoot._vcpHistoryPhase?.spacer.remove();
+        delete ownerRoot._vcpHistoryPhase;
+        renderWorkerClient?.cancel(ownerRoot);
+        renderTaskOwner.revoke(ownerRoot);
+    }
+    return renderSessionAuthority.invalidate(ownerRoot);
+}
+
+function getActiveRenderSessionId(root = null) {
+    return renderSessionAuthority.capture(root);
+}
+
+function isRenderSessionActive(session) {
+    return renderSessionAuthority.isActive(session);
+}
+
+function escapeCssAttributeValue(value) {
+    const str = String(value);
+    const ownerWindow = mainRendererReferences?.window || mainRendererReferences?.chatMessagesDiv?.ownerDocument?.defaultView;
+    if (ownerWindow?.CSS && typeof ownerWindow.CSS.escape === 'function') {
+        return ownerWindow.CSS.escape(str);
+    }
+    return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function queryMessageItemById(root, messageId) {
+    if (messageId === undefined || messageId === null || messageId === '') return null;
+    return root?.querySelector?.(`.message-item[data-message-id="${escapeCssAttributeValue(messageId)}"]`) || null;
+}
+
+function release(action) {
+    try { action(); } catch (error) { console.warn('[MessageRenderer] resource cleanup failed:', error); }
+}
+
+// 只清理即将被替换的内容。壳、样式和动画岛由各自的生命周期负责。
+function releaseContentResources(content, incomingHtml = '', toolRoot = content) {
+    release(() => releaseLazyTools(toolRoot, incomingHtml));
+    release(() => cleanupToolResultFullContentForRoot(toolRoot));
+    if (!content) return;
+    if (content._vcpDeferredHighlightTimer != null) {
+        content.ownerDocument.defaultView?.clearTimeout(content._vcpDeferredHighlightTimer);
+        delete content._vcpDeferredHighlightTimer;
+    }
+    release(() => cancelPretextEstimate(content));
+    release(() => chartEmbedHost?.beforeReplace(content));
+    release(() => cleanupMermaidViewers(content));
+    release(() => contentProcessor.cleanupPreviewsInContent(content));
+    release(() => cleanupAttachmentResources(content));
+    release(() => cleanupChatMedia(content));
+}
+
+function cleanupMessageDomResources(messageItem, messageId = null, cleanupOptions = {}) {
+    if (!messageItem) return;
+    release(() => summaryViewer?.cleanupForMessage?.(messageItem));
+    const contentDiv = messageItem.querySelector('.md-content');
+    // 用户消息的附件区挂在气泡前面，不在正文节点里，整条消息释放时一并清理。
+    const aboveAttachments = contentDiv ? findAttachmentsContainer(contentDiv) : null;
+    if (aboveAttachments && aboveAttachments.parentNode !== contentDiv) {
+        release(() => cleanupAttachmentResources(aboveAttachments));
+        release(() => cleanupChatMedia(aboveAttachments));
+    }
+    release(() => cleanupAnimationsInContent(contentDiv));
+    if (!cleanupOptions.preserveShell) release(() => offscreenWindow?.unobserve(messageItem));
+    releaseContentResources(contentDiv, '', messageItem);
+    if (contentDiv) release(() => imageHandler.cleanupContent?.(contentDiv));
+    if (!cleanupOptions.preserveShell) release(() => cleanupScopedStylesForMessage(messageItem, messageId || messageItem.dataset?.messageId || null));
+    const ownedMessageId = messageId || messageItem.dataset?.messageId || null;
+    if (ownedMessageId) release(() => mainRendererReferences?.pretextBridge?.evict?.(ownedMessageId));
+    release(() => visibilityOptimizer.unobserveMessage(messageItem));
+}
+
+function removeMessageById(messageId, saveHistory = false, root = mainRendererReferences.chatMessagesDiv) {
+    if (root && messageId !== undefined && messageId !== null) {
+        sessionRemovedIdsByRoot.get(root)?.add(String(messageId));
+    }
+    projectForgeTopicSurface.remove(root, messageId);
+    const item = queryMessageItemById(root, messageId);
     if (item) {
         // --- NEW: Cleanup dynamic content before removing from DOM ---
-        const contentDiv = item.querySelector('.md-content');
-        if (contentDiv) {
-            cleanupAnimationsInContent(contentDiv);
-        }
-        // 停止观察消息可见性
-        visibilityOptimizer.unobserveMessage(item);
+        cleanupMessageDomResources(item, messageId);
         item.remove();
     }
-    
-    const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
+
+    const currentChatHistoryArray = [...mainRendererReferences.currentChatHistoryRef.get()];
     const index = currentChatHistoryArray.findIndex(m => m.id === messageId);
-    
+
     if (index > -1) {
         currentChatHistoryArray.splice(index, 1);
-        mainRendererReferences.currentChatHistoryRef.set([...currentChatHistoryArray]);
-        
+        mainRendererReferences.currentChatHistoryRef.set(currentChatHistoryArray);
+        mainRendererReferences.messageCommands.updateSendButtonState?.();
+
         if (saveHistory) {
             const currentSelectedItemVal = mainRendererReferences.currentSelectedItemRef.get();
             const currentTopicIdVal = mainRendererReferences.currentTopicIdRef.get();
             if (currentSelectedItemVal.id && currentTopicIdVal) {
-                if (currentSelectedItemVal.type === 'agent') {
-                    mainRendererReferences.electronAPI.saveChatHistory(currentSelectedItemVal.id, currentTopicIdVal, currentChatHistoryArray);
-                } else if (currentSelectedItemVal.type === 'group' && mainRendererReferences.electronAPI.saveGroupChatHistory) {
-                    mainRendererReferences.electronAPI.saveGroupChatHistory(currentSelectedItemVal.id, currentTopicIdVal, currentChatHistoryArray);
-                }
+                void mainRendererReferences.historyMutationAuthority?.mutate({
+                    itemId: currentSelectedItemVal.id,
+                    itemType: currentSelectedItemVal.type,
+                    topicId: currentTopicIdVal,
+                    category: 'message-remove',
+                }, latest => latest.filter(message => message.id !== messageId))
+                    .catch(error => {
+                        console.error('[MessageRenderer] history mutation failed:', error);
+                        mainRendererReferences.uiHelper?.showToastNotification?.('消息删除未保存，请刷新后重试', 'error');
+                    });
             }
         }
     }
 }
 
-function clearChat() {
-    if (mainRendererReferences.chatMessagesDiv) {
+function clearChat(root = mainRendererReferences.chatMessagesDiv) {
+    if (root?.dataset?.vcpHistoryPresentation === 'stale') delete root.dataset.vcpHistoryPresentation;
+    cancelDiagramRepairs();
+    summaryViewer?.closeAll?.();
+    projectForgeTopicSurface.clear(root);
+    invalidateRenderSession(root);
+    chartEmbedHost?.clear();
+    mainRendererReferences.uiHelper.resetChatScrollFollow?.();
+
+    // Topic switches revoke mounted resources, not reusable templates. The bounded
+    // cache survives navigation and is cleared explicitly or on renderer disposal.
+
+    // 只清理当前视图的 DOM/渲染相关内容，不触碰底层异步流状态
+    // 这样可避免切换话题时误伤同窗口内其他 agent 的后台流式聊天
+    lazyToolContents.clear();
+    toolResultFullContentMap.clear();
+
+    if (root) {
         // --- NEW: Cleanup all messages before clearing the container ---
-        const allMessages = mainRendererReferences.chatMessagesDiv.querySelectorAll('.message-item');
-        allMessages.forEach(item => {
-            const contentDiv = item.querySelector('.md-content');
-            if (contentDiv) {
-                cleanupAnimationsInContent(contentDiv);
-            }
-            visibilityOptimizer.unobserveMessage(item);
-        });
-        
-        // 🟢 清理所有注入的 scoped CSS
-        document.querySelectorAll('style[data-vcp-scope-id]').forEach(el => el.remove());
-        document.querySelectorAll('style[data-chat-scope-id]').forEach(el => el.remove());
-        
-        mainRendererReferences.chatMessagesDiv.innerHTML = '';
+        // Pass 1 (pure read while DOM is untouched): record layout metrics and heights.
+        refreshCachedScrollbarMetrics(root);
+        const shellWidth = root.clientWidth || layout.cachedShellWidth;
+        const containerWidth = root.closest?.('.chat-messages-container')?.clientWidth || shellWidth;
+        layout.cachedShellWidth = shellWidth;
+        const allMessages = [...root.querySelectorAll('.message-item')];
+        for (let i = 0; i < allMessages.length; i++) {
+            recordKnownMessageHeight(allMessages[i], { shellWidth, rootWidth: containerWidth });
+        }
+
+        // Pass 2 (detach once, then release resources off-DOM without 80x reflow/restyle).
+        root.replaceChildren();
+        for (let i = 0; i < allMessages.length; i++) {
+            const item = allMessages[i];
+            cleanupMessageDomResources(item, item.dataset?.messageId || null);
+        }
     }
     mainRendererReferences.currentChatHistoryRef.set([]); // Clear the history array via its ref
+    mainRendererReferences.messageCommands.updateSendButtonState?.();
 }
 
+/**
+ * 切换话题时旧内容先留在原位（设置「切话题直接显示」），等新历史首批挂载的那一帧由
+ * replaceStaleHistory 整体换掉。这里先停掉旧话题的媒体和未完成的分批渲染。
+ * 没有可留的内容时返回 false，调用方照常 clearChat。
+ */
+function markHistoryStale(root = mainRendererReferences.chatMessagesDiv) {
+    if (!root?.querySelector?.('.message-item')) return false;
+    invalidateRenderSession(root);
+    cancelDiagramRepairs({ resetAttempts: false });
+    summaryViewer?.closeAll?.();
+    root.querySelectorAll('audio, video').forEach(media => { try { media.pause(); } catch { /* detached */ } });
+    root.dataset.vcpHistoryPresentation = 'stale';
+    return true;
+}
+
+function isHistoryStale(root = mainRendererReferences.chatMessagesDiv) {
+    return root?.dataset?.vcpHistoryPresentation === 'stale';
+}
+
+// 新消息刚挂上的两帧按真实高度排版（chat.css 的 [data-vcp-history-swap]）：
+// content-visibility: auto 的占位高度会让同一帧里的滚动定位算错。
+function layoutAtRealHeight(root) {
+    if (!root?.dataset) return;
+    root.dataset.vcpHistorySwap = '';
+    const view = root.ownerDocument?.defaultView;
+    view?.requestAnimationFrame?.(() => view.requestAnimationFrame(() => { delete root.dataset.vcpHistorySwap; }));
+}
+
+/**
+ * 与 clearChat 撤下旧消息的方式相同，但在新历史首批的 HTML 已生成之后才执行：
+ * 不清懒加载工具内容和完整结果表（新消息已登记进去，旧消息的登记由逐条清理释放），
+ * 不动内存历史，保留话题创建时间气泡。
+ */
+function replaceStaleHistory(root) {
+    if (!root) return;
+    refreshCachedScrollbarMetrics(root);
+    const shellWidth = root.clientWidth || layout.cachedShellWidth;
+    const containerWidth = root.closest?.('.chat-messages-container')?.clientWidth || shellWidth;
+    layout.cachedShellWidth = shellWidth;
+    const allMessages = [...root.querySelectorAll('.message-item')];
+    for (const item of allMessages) recordKnownMessageHeight(item, { shellWidth, rootWidth: containerWidth });
+    for (const node of [...root.childNodes]) {
+        if (node.nodeType === 1 && node.id === 'topicTimestampBubble') continue;
+        root.removeChild(node);
+    }
+    for (const item of allMessages) cleanupMessageDomResources(item, item.dataset?.messageId || null);
+    chartEmbedHost?.clear();
+    // 旧内容撤下和新内容挂上在同一帧，不再淡入。
+    delete root.dataset.vcpHistoryPresentation;
+    layoutAtRealHeight(root);
+}
 
 function initializeMessageRenderer(refs) {
-    Object.assign(mainRendererReferences, refs);
+    rendererDisposed = false;
+    disposeRendererListeners();
+    // Re-injection may replace Markdown/Flowlock dependencies.
+    clearRenderHtmlCache();
+    mainRendererReferences = createRenderDependencies(refs);
+    renderWorkerClient?.dispose();
+    const WorkerClass = mainRendererReferences.realm.Worker;
+    renderWorkerClient = options.enableRenderWorker === false ? null : createRenderWorkerClient({
+        createWorker: options.createRenderWorker || (WorkerClass
+            ? () => new WorkerClass(new URL('./renderer/renderWorker.js', import.meta.url), { type: 'module' })
+            : null),
+    });
+    chartEmbedHost = createChartEmbedHost({
+        root: mainRendererReferences.chatMessagesDiv,
+        api: mainRendererReferences.electronAPI,
+    });
+    mainRendererReferences.chatMessagesDiv.setAttribute('data-vcp-projectforge-root', '');
+    projectForgeTopicSurface.replaceHistory(mainRendererReferences.chatMessagesDiv, mainRendererReferences.currentChatHistoryRef.get());
+    if (floorProjectionEnabled) {
+        projectFloorNumbers(mainRendererReferences.chatMessagesDiv, mainRendererReferences.currentChatHistoryRef.get());
+        const unsubscribeFloorHistory = subscribeHistoryChange(scheduleFloorProjection);
+        if (typeof unsubscribeFloorHistory === 'function') {
+            rendererListenerDisposers.push(unsubscribeFloorHistory);
+        }
+    }
 
-    initializeImageHandler({
+    applyMarkdownPolicy(mainRendererReferences.markedInstance);
+    templateCompiler = createRenderTemplateCompiler({ mainRendererReferences, contentProcessor, fixEmoticonUrlsInMarkdown, registerLazyTool, toolResultFullContentMap });
+    contentRuntime = createContentRuntime({ pipeline: { process: text => ({ text: templateCompiler.processStream(text), state: {} }) } });
+
+    imageHandler.initialize({
         electronAPI: mainRendererReferences.electronAPI,
         uiHelper: mainRendererReferences.uiHelper,
         chatMessagesDiv: mainRendererReferences.chatMessagesDiv,
+         document: mainRendererReferences.document || mainRendererReferences.chatMessagesDiv?.ownerDocument,
+         window: mainRendererReferences.window || mainRendererReferences.chatMessagesDiv?.ownerDocument?.defaultView,
+         hljs: mainRendererReferences.hljs,
     });
 
     // Start the emoticon fixer initialization, but don't wait for it here.
@@ -946,15 +811,132 @@ function initializeMessageRenderer(refs) {
     // 🟢 关键修复：IntersectionObserver 的 root 必须是产生滚动条的那个父容器
     const scrollContainer = mainRendererReferences.chatMessagesDiv.closest('.chat-messages-container');
     visibilityOptimizer.initializeVisibilityOptimizer(scrollContainer || mainRendererReferences.chatMessagesDiv);
+    offscreenWindow?.destroy();
+    offscreenWindow = options.enableOffscreenEviction === false ? null : createOffscreenDomWindow({
+        canEvict: canEvictMessage,
+        evict: evictMessageContent,
+        restore: restoreMessageContent,
+        evictBatchSize: options.offscreenEvictBatchSize ?? 12,
+        onEvicted: (item, dims) => {
+            const id = item?.dataset?.messageId;
+            const history = mainRendererReferences.currentChatHistoryRef?.get?.();
+            const model = findMessageInHistory(history, id);
+            const renderRoot = mainRendererReferences?.chatMessagesDiv;
+            if (!layout.cachedOverflowShellWidth) refreshCachedScrollbarMetrics(renderRoot);
+            recordKnownMessageHeight(item, {
+                ...dims,
+                shellWidth: layout.cachedOverflowShellWidth || layout.cachedShellWidth || dims?.rootWidth,
+                evictable: true,
+                previewText: readMessagePreviewText(item),
+                signature: computeMessageSourceSignature(model),
+            });
+        },
+    });
+    offscreenWindow?.initialize(scrollContainer || mainRendererReferences.chatMessagesDiv);
+
+    toolPresentation = createToolPresentation({
+        root: mainRendererReferences.chatMessagesDiv,
+        getLocalConfig: () => {
+            const item = mainRendererReferences.currentSelectedItemRef.get();
+            return item?.config || item;
+        },
+        getProfile: () => {
+            const appearance = mainRendererReferences.realm?.VCPAppearance;
+            return appearance?.getCurrent?.()
+                || appearance?.normalize?.(mainRendererReferences.globalSettingsRef.get().appearanceProfile, 'next');
+        }
+    });
+
+    summaryViewer?.dispose?.();
+    summaryViewer = createMessageSummaryViewer(mainRendererReferences);
+
+    // 旧话题内容留着等替换的那一会儿不接鼠标，免得点到旧话题的按钮。
+    // 不用 CSS pointer-events：它会继承，挂标记时整棵旧内容要重算样式。
+    const blockStaleHistoryPointer = (event) => {
+        if (!event.target?.closest?.('[data-vcp-history-presentation="stale"]')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick', 'auxclick', 'contextmenu']) {
+        ownRendererListener(mainRendererReferences.chatMessagesDiv.ownerDocument, type, blockStaleHistoryPointer, true);
+    }
 
     // --- Event Delegation ---
-    mainRendererReferences.chatMessagesDiv.addEventListener('click', (e) => {
-        // 1. Handle collapsible tool results and thought chains
+    ownRendererListener(mainRendererReferences.chatMessagesDiv, 'scroll', (e) => {
+        const target = e.target;
+        if (!target || target === mainRendererReferences.chatMessagesDiv) return;
+        const msg = target.closest?.('.message-item');
+        if (msg && (target.scrollTop || target.scrollLeft)) {
+            msg.dataset.vcpHasInnerScroll = '1';
+        }
+    }, { capture: true, passive: true });
+    ownRendererListener(mainRendererReferences.chatMessagesDiv, 'click', (e) => {
+        // 0. 工具结果删除按钮（位于 header 内，必须先于折叠逻辑处理）
+        const toolResultDeleteBtn = e.target.closest('.vcp-tool-result-delete-btn');
+        if (toolResultDeleteBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            handleToolResultDeleteClick(toolResultDeleteBtn);
+            return;
+        }
+
+        const summaryChip = e.target.closest('.vcp-tool-call-summary-chip');
+        if (summaryChip) {
+            const messageItem = summaryChip.closest('.message-item');
+            if (messageItem) {
+                const messageId = messageItem.dataset.messageId;
+                const message = mainRendererReferences.currentChatHistoryRef?.get?.()
+                    ?.find?.(m => m.id === messageId)
+                    || messageItem._vcpMessageModel
+                    || null;
+                if (summaryViewer?.openFromChip?.(summaryChip, { messageItem, message })) {
+                    e.stopPropagation();
+                }
+            }
+            return;
+        }
+
+        // 1. Handle collapsible tool calls, tool results and thought chains
+        const toolSummary = e.target.closest('.vcp-tool-summary');
+        if (toolSummary) {
+            const bubble = toolSummary.closest('.vcp-tool-use-bubble');
+            if (bubble) {
+                if (bubble._vcpMountTool) {
+                    const expanded = !bubble.classList.contains('expanded');
+                    bubble.classList.toggle('expanded', expanded);
+                    bubble._vcpMountTool(expanded);
+                    return;
+                }
+                const details = bubble.querySelector(':scope > .vcp-tool-details');
+                const template = bubble.querySelector(':scope > .vcp-tool-details-template');
+                const willExpand = !bubble.classList.contains('expanded');
+                if (bubble.dataset.fcPhase === 'streaming') {
+                    bubble.dataset.vcpToolTouched = 'true';
+                    bubble.classList.toggle('expanded', willExpand);
+                    return;
+                }
+
+                if (willExpand) {
+                    // 真正的懒挂载：折叠态不让完整工具载荷进入活动布局树。
+                    if (details && template?.content && details.childNodes.length === 0) {
+                        details.appendChild(template.content.cloneNode(true));
+                    }
+                    bubble.classList.add('expanded');
+                } else {
+                    bubble.classList.remove('expanded');
+                    // 收起后释放活动 DOM；原始载荷仍安全保存在 inert template 中。
+                    details?.replaceChildren();
+                }
+            }
+            return;
+        }
+
         const toolHeader = e.target.closest('.vcp-tool-result-header');
         if (toolHeader) {
             const bubble = toolHeader.closest('.vcp-tool-result-bubble.collapsible');
             if (bubble) {
                 bubble.classList.toggle('expanded');
+                bubble._vcpMountTool?.(bubble.classList.contains('expanded'));
             }
             return;
         }
@@ -968,25 +950,74 @@ function initializeMessageRenderer(refs) {
             return;
         }
 
-        // 2. Avatar 点击停止 TTS（也使用委托）
-        const avatar = e.target.closest('.message-avatar');
+        // 🟢 3. Handle "展开全部" button for truncated tool results
+        const truncatedNotice = e.target.closest('.vcp-tool-result-truncated-notice');
+        if (truncatedNotice) {
+            const contentId = parseInt(truncatedNotice.dataset.contentId, 10);
+            const fullData = toolResultFullContentMap.get(contentId);
+            if (fullData) {
+                // 找到对应的 markdown-content 容器（紧邻的前一个兄弟元素）
+                const markdownContainer = truncatedNotice.previousElementSibling;
+                if (markdownContainer && markdownContainer.classList.contains('vcp-tool-result-markdown-content')) {
+                    // 渲染完整内容
+                    const fullHtml = renderSafeToolResultMarkdown(fullData.raw);
+                    if (TOOL_RESULT_DANGEROUS_HTML_REGEX.test(fullData.raw)) {
+                        markdownContainer.classList.add('vcp-tool-result-markdown-content--sealed-html');
+                    }
+                    markdownContainer.innerHTML = fullHtml;
+                    // 移除按钮
+                    truncatedNotice.remove();
+                    // 释放缓存
+                    toolResultFullContentMap.delete(contentId);
+                }
+            }
+            return;
+        }
+
+        // 4. Avatar 点击停止 TTS（也使用委托）。
+        // createMessageSkeleton 当前使用 .chat-avatar；保留 .message-avatar
+        // 兼容旧 DOM，避免出现头像动画正常但点击无法停止的情况。
+        const avatar = e.target.closest('.chat-avatar, .message-avatar');
         if (avatar) {
             const messageItem = avatar.closest('.message-item');
-            if (messageItem?.dataset.role === 'assistant') {
+            if (
+                messageItem?.dataset.role === 'assistant'
+                || messageItem?.classList.contains('assistant')
+                || messageItem?.classList.contains('agent')
+            ) {
                 mainRendererReferences.electronAPI.sovitsStop();
             }
         }
     });
 
+    ownRendererListener(mainRendererReferences.chatMessagesDiv, 'keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const summaryChip = e.target?.closest?.('.vcp-tool-call-summary-chip');
+        if (!summaryChip) return;
+        const messageItem = summaryChip.closest('.message-item');
+        if (!messageItem) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const messageId = messageItem.dataset.messageId;
+        const message = mainRendererReferences.currentChatHistoryRef?.get?.()
+            ?.find?.(m => m.id === messageId)
+            || messageItem._vcpMessageModel
+            || null;
+        summaryViewer?.openFromChip?.(summaryChip, { messageItem, message });
+    });
+
     // Delegated context menu
-    mainRendererReferences.chatMessagesDiv.addEventListener('contextmenu', (e) => {
+    if (features.contextMenu) ownRendererListener(mainRendererReferences.chatMessagesDiv, 'contextmenu', (e) => {
         const messageItem = e.target.closest('.message-item');
         if (!messageItem) return;
-        
+
         const messageId = messageItem.dataset.messageId;
+        // 历史数组可能正被 JEV 文件同步原子替换。气泡自身保存其渲染模型，
+        // 使右键交互不依赖某一瞬间的外部状态命中；历史仍是菜单修改操作的权威。
         const message = mainRendererReferences.currentChatHistoryRef.get()
-            .find(m => m.id === messageId);
-        
+            .find(m => m.id === messageId)
+            || messageItem._vcpMessageModel;
+
         if (message && (message.role === 'assistant' || message.role === 'user')) {
             e.preventDefault();
             contextMenu.showContextMenu(e, messageItem, message);
@@ -994,26 +1025,25 @@ function initializeMessageRenderer(refs) {
     });
 
     // Delegated middle mouse button click
-    mainRendererReferences.chatMessagesDiv.addEventListener('mousedown', (e) => {
+    if (features.middleClick) ownRendererListener(mainRendererReferences.chatMessagesDiv, 'mousedown', (e) => {
         if (e.button !== 1) return; // 只处理中键
-        
+
         const messageItem = e.target.closest('.message-item');
         if (!messageItem) return;
-        
+
         const messageId = messageItem.dataset.messageId;
         const message = mainRendererReferences.currentChatHistoryRef.get()
             .find(m => m.id === messageId);
-        
+
         if (message && (message.role === 'assistant' || message.role === 'user')) {
             e.preventDefault();
             e.stopPropagation();
-            
+
             const globalSettings = mainRendererReferences.globalSettingsRef.get();
             if (globalSettings.enableMiddleClickQuickAction) {
                 middleClickHandler.startMiddleClickTimer(e, messageItem, message, globalSettings.middleClickQuickAction);
-                
+
                 if (globalSettings.enableMiddleClickAdvanced) {
-                    const delay = Math.max(1000, globalSettings.middleClickAdvancedDelay || 1000);
                     middleClickHandler.startAdvancedMiddleClickTimer(e, messageItem, message, globalSettings);
                 }
             }
@@ -1021,96 +1051,106 @@ function initializeMessageRenderer(refs) {
     });
     // --- End Event Delegation ---
 
-    // Create a new marked instance wrapper specifically for the stream manager.
-    const originalMarkedParse = mainRendererReferences.markedInstance.parse.bind(mainRendererReferences.markedInstance);
-    const streamingMarkedInstance = {
-        ...mainRendererReferences.markedInstance,
-        parse: (text) => {
-            const globalSettings = mainRendererReferences.globalSettingsRef.get();
-            const processedText = preprocessFullContent(text, globalSettings);
-            return originalMarkedParse(processedText);
-        }
-    };
-
     contentProcessor.initializeContentProcessor(mainRendererReferences);
+    installSvgBlockActions(mainRendererReferences.chatMessagesDiv?.ownerDocument || globalThis.document);
 
     const wrappedProcessRenderedContent = (contentDiv) => {
         const globalSettings = mainRendererReferences.globalSettingsRef.get();
         contentProcessor.processRenderedContent(contentDiv, globalSettings);
     };
 
-    contextMenu.initializeContextMenu(mainRendererReferences, {
+    if (features.contextMenu) contextMenu.initializeContextMenu(mainRendererReferences, {
         removeMessageById: removeMessageById,
-        finalizeStreamedMessage: finalizeStreamedMessage,
         renderMessage: renderMessage,
-        startStreamingMessage: startStreamingMessage,
-        setContentAndProcessImages: setContentAndProcessImages,
+        discardStreamingMessage: streamManager.discardStreamingMessage,
+        setContentAndProcessImages,
         processRenderedContent: wrappedProcessRenderedContent,
         runTextHighlights: contentProcessor.highlightAllPatternsInMessage,
         preprocessFullContent: preprocessFullContent,
         renderAttachments: renderAttachments,
-        interruptHandler: mainRendererReferences.interruptHandler,
-        updateMessageContent: updateMessageContent, // 🟢 新增：传递 updateMessageContent
+        showForwardModal: mainRendererReferences.showForwardModal,
+        ensureAudioContext: mainRendererReferences.ensureAudioContext,
+        updateMessageContent,
+        hashToolCard: hashStringFNV1a,
+        isMessageActive: messageId => streamManager.isMessageActive?.(messageId),
+        inspectMessageContextVisibility,
+        setMessageContextItemsVisibility,
+        extractSpeakableTextFromContentElement: extractSpeakableTextFromContentElement,
     });
 
-    if (typeof contextMenu.toggleEditMode === 'function') {
-        window.toggleEditMode = contextMenu.toggleEditMode;
-        window.messageContextMenu = contextMenu;
-    }
-
-    streamManager.initStreamManager({
+    if (features.streamProjection) streamManager.attachStreamProjection({
+        chatDomRenderer: mainRendererReferences.chatDomRenderer,
         globalSettingsRef: mainRendererReferences.globalSettingsRef,
         currentChatHistoryRef: mainRendererReferences.currentChatHistoryRef,
         currentSelectedItemRef: mainRendererReferences.currentSelectedItemRef,
         currentTopicIdRef: mainRendererReferences.currentTopicIdRef,
+        transientStreamHistory: mainRendererReferences.transientStreamHistory,
+        viewAuthority: {
+            isCurrent: context => {
+                const selected = mainRendererReferences.currentSelectedItemRef.get();
+                const topicId = mainRendererReferences.currentTopicIdRef.get();
+                const itemId = context?.groupId || context?.hostAgentId || context?.agentId;
+                return Boolean(selected?.id && topicId && itemId === selected.id && context?.topicId === topicId);
+            }
+        },
         chatMessagesDiv: mainRendererReferences.chatMessagesDiv,
-        markedInstance: streamingMarkedInstance,
+        presentStreamTools(content) {
+            bindLazyTools(content);
+            toolPresentation?.apply(content);
+        },
+        parseTail: (text, options) => detachStrayStyles(parseStreamTailMarkdown(text, options)),
+        parseFull: renderMarkdownToHtml,
+        prepareFinalTextForRender: prepareFinalTextForRender,
+        renderMermaidDiagrams: renderMermaidDiagrams,
         electronAPI: mainRendererReferences.electronAPI,
         uiHelper: mainRendererReferences.uiHelper,
-        morphdom: window.morphdom,
+        morphdom: mainRendererReferences.morphdom,
         renderMessage: renderMessage,
         showContextMenu: contextMenu.showContextMenu,
-        setContentAndProcessImages: setContentAndProcessImages,
+        setContentAndProcessImages,
         processRenderedContent: wrappedProcessRenderedContent,
         runTextHighlights: contentProcessor.highlightAllPatternsInMessage,
         preprocessFullContent: preprocessFullContent,
+        processAssistantScopedHtmlContent,
+        prepareAnimationIslands,
+        cleanupStreamContent: contentDiv => {
+            cleanupAnimationsInContent(contentDiv);
+            releaseContentResources(contentDiv);
+            imageHandler.cleanupContent?.(contentDiv);
+        },
+        observeStreamSource: (content, messageItem, assistantSegments) => {
+            const root = messageItem.closest('[data-vcp-projectforge-root]') || mainRendererReferences.chatMessagesDiv;
+            projectForgeTopicSurface.observe(root, { id: messageItem.dataset.messageId, role: 'assistant', content, assistantSegments });
+        },
+        updateStreamScopedCss: commitMessageStyles,
+        findToolRequestEnd: (text, startIndex) => findToolRequestEnd(text, startIndex),
         removeSpeakerTags: contentProcessor.removeSpeakerTags,
         ensureNewlineAfterCodeBlock: contentProcessor.ensureNewlineAfterCodeBlock,
-        ensureSpaceAfterTilde: contentProcessor.ensureSpaceAfterTilde,
+
         removeIndentationFromCodeBlockMarkers: contentProcessor.removeIndentationFromCodeBlockMarkers,
         deIndentMisinterpretedCodeBlocks: contentProcessor.deIndentMisinterpretedCodeBlocks, // 🟢 传递新函数
         processStartEndMarkers: contentProcessor.processStartEndMarkers, // 🟢 传递安全处理函数
         ensureSeparatorBetweenImgAndCode: contentProcessor.ensureSeparatorBetweenImgAndCode,
-        processAnimationsInContent: processAnimationsInContent,
+        processAnimationsInContent,
+        renderPostProcessedHtml: renderPostProcessedHtml,
         emoticonUrlFixer: emoticonUrlFixer, // 🟢 Pass emoticon fixer for live updates
-        enhancedRenderDebounceTimers: enhancedRenderDebounceTimers,
-        ENHANCED_RENDER_DEBOUNCE_DELAY: ENHANCED_RENDER_DEBOUNCE_DELAY,
-        DIARY_RENDER_DEBOUNCE_DELAY: DIARY_RENDER_DEBOUNCE_DELAY,
     });
 
-    middleClickHandler.initialize(mainRendererReferences, {
+    if (features.middleClick) middleClickHandler.initialize(mainRendererReferences, {
         removeMessageById: removeMessageById,
+        streamManager,
+        toggleEditMode: contextMenu.toggleEditMode,
+        handleRegenerateResponse: contextMenu.handleRegenerateResponse,
+        handleGroupRedo: contextMenu.handleGroupRedo,
+        showForwardModal: mainRendererReferences.showForwardModal,
+        ensureAudioContext: mainRendererReferences.ensureAudioContext,
+        extractSpeakableTextFromContentElement,
     });
 
-    injectEnhancedStyles();
+    unregisterTransferDropZone = registerMessageAttachmentDropZone({
+        mainRendererReferences, streamManager, surfaceId, offscreenWindow, ownRendererListener,
+    });
     console.log("[MessageRenderer] Initialized. Current selected item type on init:", mainRendererReferences.currentSelectedItemRef.get()?.type);
-}
-
-
-function setCurrentSelectedItem(item) {
-    // This function is mainly for renderer.js to update the shared state.
-    // messageRenderer will read from currentSelectedItemRef.get() when rendering.
-    // console.log("[MessageRenderer] setCurrentSelectedItem called with:", item);
-}
-
-function setCurrentTopicId(topicId) {
-    // console.log("[MessageRenderer] setCurrentTopicId called with:", topicId);
-}
-
-// These are for specific avatar of the current *context* (agent or user), not for individual group member messages
-function setCurrentItemAvatar(avatarUrl) { // Renamed from setCurrentAgentAvatar
-    // This updates the avatar for the main selected agent/group, not individual group members in a message.
-    // The currentSelectedItemRef should hold the correct avatar for the overall context.
 }
 
 function setUserAvatar(avatarUrl) { // For the user's global avatar
@@ -1119,82 +1159,192 @@ function setUserAvatar(avatarUrl) { // For the user's global avatar
     if (oldUrl && oldUrl !== (avatarUrl || 'assets/default_user_avatar.png')) {
         avatarColorCache.delete(oldUrl.split('?')[0]);
     }
-    mainRendererReferences.globalSettingsRef.set({...globalSettings, userAvatarUrl: avatarUrl || 'assets/default_user_avatar.png' });
-}
-
-function setCurrentItemAvatarColor(color) { // Renamed from setCurrentAgentAvatarColor
-    // For the main selected agent/group
+    mainRendererReferences.globalSettingsRef.set({ ...globalSettings, userAvatarUrl: avatarUrl || 'assets/default_user_avatar.png' });
 }
 
 function setUserAvatarColor(color) { // For the user's global avatar
     const globalSettings = mainRendererReferences.globalSettingsRef.get();
-    mainRendererReferences.globalSettingsRef.set({...globalSettings, userAvatarCalculatedColor: color });
+    mainRendererReferences.globalSettingsRef.set({ ...globalSettings, userAvatarCalculatedColor: color });
+}
+function renderAttachments(message, contentDiv) {
+    return mountAttachments(message, contentDiv, {
+        mainRendererReferences, streamManager, surfaceId, offscreenWindow, imageHandler, recordKnownMessageHeight, computeMessageSourceSignature, applyKnownMessageHeight
+    });
 }
 
+async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
+    if (!contentDiv) return;
 
-async function renderAttachments(message, contentDiv) {
-    const { electronAPI } = mainRendererReferences;
-    if (message.attachments && message.attachments.length > 0) {
-        const attachmentsContainer = document.createElement('div');
-        attachmentsContainer.classList.add('message-attachments');
-        message.attachments.forEach(att => {
-            let attachmentElement;
-            if (att.type.startsWith('image/')) {
-                attachmentElement = document.createElement('img');
-                attachmentElement.src = att.src; // This src should be usable (e.g., file:// or data:)
-                attachmentElement.alt = `附件图片: ${att.name}`;
-                attachmentElement.title = `点击在新窗口预览: ${att.name}`;
-                attachmentElement.classList.add('message-attachment-image-thumbnail');
-                attachmentElement.onclick = (e) => {
-                    e.stopPropagation();
-                    const currentTheme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
-                    electronAPI.openImageViewer({ src: att.src, title: att.name, theme: currentTheme });
-                };
-                 attachmentElement.addEventListener('contextmenu', (e) => { // Use attachmentElement here
-                    e.preventDefault(); e.stopPropagation();
-                    electronAPI.showImageContextMenu(att.src);
-                });
-            } else if (att.type.startsWith('audio/')) {
-                attachmentElement = document.createElement('audio');
-                attachmentElement.src = att.src;
-                attachmentElement.controls = true;
-            } else if (att.type.startsWith('video/')) {
-                attachmentElement = document.createElement('video');
-                attachmentElement.src = att.src;
-                attachmentElement.controls = true;
-                attachmentElement.style.maxWidth = '300px';
-            } else { // Generic file
-                attachmentElement = document.createElement('a');
-                attachmentElement.href = att.src;
-                attachmentElement.textContent = `📄 ${att.name}`;
-                attachmentElement.title = `点击打开文件: ${att.name}`;
-                attachmentElement.onclick = (e) => {
-                    e.preventDefault();
-                    if (electronAPI.sendOpenExternalLink && att.src.startsWith('file://')) {
-                         electronAPI.sendOpenExternalLink(att.src);
-                    } else {
-                        console.warn("Cannot open local file attachment, API missing or path not a file URI:", att.src);
-                    }
-                };
-            }
-            if (attachmentElement) attachmentsContainer.appendChild(attachmentElement);
+    // 每次替换原始 HTML 都发布一个新的内容版本。任何较旧的异步 Mermaid、
+    // 高亮或动画任务恢复后都必须失效，不能继续处理同一节点上的新内容。
+    delete contentDiv.dataset.vcpOffscreenReady;
+    const replacesContent = typeof rawHtml === 'string';
+    const renderRevision = replacesContent
+        ? (Number(contentDiv._vcpRenderRevision) || 0) + 1
+        : (Number(contentDiv._vcpRenderRevision) || 0);
+    contentDiv._vcpRenderRevision = renderRevision;
+
+    const {
+        messageId = null,
+        message = null,
+        settings = mainRendererReferences.globalSettingsRef.get(),
+        renderSessionId = getActiveRenderSessionId(contentDiv.closest?.('[data-vcp-projectforge-root]')),
+        runHeavy = true,
+        includeAttachments = true,
+        deferHighlights = true,
+        processScripts = true,
+        mountStableIslands = false,
+        allowAutoMermaidRepair = false
+    } = options;
+
+    const messageItem = contentDiv.closest?.('.message-item');
+
+    const isStillValid = () => {
+        if (rendererDisposed) return false;
+        if (renderSessionId !== null && !isRenderSessionActive(renderSessionId)) return false;
+        if (Number(contentDiv._vcpRenderRevision) !== renderRevision) return false;
+        if (!contentDiv.isConnected) return false;
+        if (messageItem && !messageItem.isConnected) return false;
+        return true;
+    };
+
+    if (typeof rawHtml === 'string') {
+        replaceWithRetainedIslands(contentDiv, messageItem, rawHtml, processScripts, () => {
+            toolPresentation?.capture(contentDiv);
+            releaseContentResources(contentDiv, rawHtml);
+            setContentAndProcessImages(contentDiv, rawHtml, messageId);
         });
-        contentDiv.appendChild(attachmentsContainer);
     }
+
+    if (!isStillValid()) return;
+
+    // 新 HTML 一写入就套用工具呈现：下面渲染附件要 await，期间可能出帧，
+    // 不能让未折叠的原始工具卡片先露出来。
+    let toolsPresented = false;
+    if (typeof rawHtml === 'string') {
+        bindLazyTools(contentDiv);
+        toolPresentation?.apply(contentDiv);
+        toolsPresented = true;
+    }
+
+    if (includeAttachments && message) {
+        const existingAttachments = findAttachmentsContainer(contentDiv);
+        if (existingAttachments) {
+            cleanupAttachmentResources(existingAttachments);
+            cleanupChatMedia(existingAttachments);
+            existingAttachments.remove();
+        }
+        if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+            await renderAttachments(message, contentDiv);
+            // 不在旧任务中扫描删除附件：同一节点可能已被新 revision 重新挂载。
+            // 新渲染开始时的统一 DOM 资源清理负责释放旧附件。
+            if (!isStillValid()) return;
+        }
+        contentDiv.dataset.vcpAttachmentsProcessed = 'true';
+    }
+
+    if (!isStillValid()) return;
+
+    if (!toolsPresented) {
+        bindLazyTools(contentDiv);
+        toolPresentation?.apply(contentDiv);
+    }
+
+    // 原生 audio 负责媒体播放，自定义控件层负责一致的主题与交互。
+    // 放在附件渲染之后，可同时覆盖 Markdown HTML 音频和消息附件音频。
+    enhanceAudioPlayers(contentDiv, mainRendererReferences.chatMessagesDiv);
+
+    chartEmbedHost?.scan(contentDiv, { auto: processScripts });
+
+    if (!runHeavy) {
+        contentDiv.dataset.vcpOffscreenReady = 'true';
+        if (messageItem) offscreenWindow?.observe(messageItem);
+        if (messageItem) {
+            messageItem.dataset.vcpHeavyPending = 'true';
+        }
+        contentDiv.dataset.vcpHeavyPending = 'true';
+        return;
+    }
+
+    if (contentProcessor.processRenderedContentAsync) {
+        await contentProcessor.processRenderedContentAsync(contentDiv, settings, { isValid: isStillValid });
+    } else {
+        contentProcessor.processRenderedContent(contentDiv, settings);
+    }
+    if (!isStillValid()) return;
+    await renderMermaidDiagrams(contentDiv, {
+        messageId: messageId || message?.id || messageItem?.dataset?.messageId || null,
+        renderSessionId,
+        allowAutoMermaidRepair: allowAutoMermaidRepair === true && (!message || message.role === 'assistant'),
+    });
+
+    if (!isStillValid()) return;
+
+    if (deferHighlights) {
+        if (contentDiv._vcpDeferredHighlightTimer) {
+            const ownerWindow = contentDiv.ownerDocument?.defaultView;
+            ownerWindow?.clearTimeout?.(contentDiv._vcpDeferredHighlightTimer);
+            contentDiv._vcpDeferredHighlightTimer = null;
+        }
+        const ownerWindow = contentDiv.ownerDocument?.defaultView;
+        contentDiv._vcpDeferredHighlightTimer = ownerWindow?.setTimeout?.(() => {
+            delete contentDiv._vcpDeferredHighlightTimer;
+            if (isStillValid()) {
+                contentProcessor.highlightAllPatternsInMessage(contentDiv);
+            }
+        }, 0);
+    } else {
+        contentProcessor.highlightAllPatternsInMessage(contentDiv);
+    }
+
+    if (!isStillValid()) return;
+    // Only strictly closed islands get independent mounts during streaming.
+    // Unrecognized scripts retain the terminal-only compatibility path.
+    if (mountStableIslands) mountStableAnimationIslands(contentDiv);
+    if (processScripts) {
+        processAnimationsInContent(contentDiv);
+        if (!isStillValid()) {
+            cleanupAnimationsInContent(contentDiv);
+            return;
+        }
+    }
+    if (messageItem) {
+        messageItem.dataset.vcpHeavyActivated = 'true';
+        delete messageItem.dataset.vcpHeavyPending;
+    }
+    contentDiv.dataset.vcpHeavyActivated = 'true';
+    contentDiv.dataset.vcpOffscreenReady = 'true';
+    if (messageItem) offscreenWindow?.observe(messageItem);
+    delete contentDiv.dataset.vcpHeavyPending;
 }
 
-async function renderMessage(message, isInitialLoad = false, appendToDom = true) {
+async function renderMessage(message, isInitialLoad = false, appendToDom = true, renderSessionId = null, renderContext = {}) {
+    if (rendererDisposed) return null;
+    renderSessionId ||= getActiveRenderSessionId(renderContext.root || mainRendererReferences.chatMessagesDiv);
+    if (renderSessionId !== null && !isRenderSessionActive(renderSessionId)) {
+        return null;
+    }
+
+    message = contentRuntime.normalizeMessage(message);
     // console.debug('[MessageRenderer renderMessage] Received message:', JSON.parse(JSON.stringify(message)));
-    const { chatMessagesDiv, electronAPI, markedInstance, uiHelper } = mainRendererReferences;
+    const { chatMessagesDiv, electronAPI, markedInstance } = mainRendererReferences;
+    const renderRoot = renderContext.root || chatMessagesDiv;
+    renderRoot.setAttribute('data-vcp-projectforge-root', '');
+    projectForgeTopicSurface.observe(renderRoot, message);
     const globalSettings = mainRendererReferences.globalSettingsRef.get();
     const currentSelectedItem = mainRendererReferences.currentSelectedItemRef.get();
     const currentChatHistory = mainRendererReferences.currentChatHistoryRef.get();
 
-    // Prevent re-rendering if the message already exists in the DOM, unless it's a thinking message being replaced.
-    const existingMessageDom = chatMessagesDiv.querySelector(`.message-item[data-message-id="${message.id}"]`);
-    if (existingMessageDom && !existingMessageDom.classList.contains('thinking')) {
-        // console.log(`[MessageRenderer] Message ${message.id} already in DOM. Skipping render.`);
-        // return existingMessageDom;
+    // 同一个 Surface 内，message id 是外层气泡的唯一身份。历史批次、活动流补建
+    // 和文件同步可能并发请求渲染；默认复用已挂载节点，禁止生成第二个气泡。
+    // 只有显式的离屏 UI 替换流程可以请求创建新节点。
+    // 分支话题可能沿用消息编号，旧话题的气泡不属于新历史。
+    const existingMessageDom = isHistoryStale(renderRoot) ? null : queryMessageItemById(renderRoot, message.id);
+    if (existingMessageDom && renderContext.replaceExisting !== true) {
+        if (floorProjectionEnabled) {
+            applyMessageFloor(existingMessageDom, existingMessageDom.dataset?.messageId ?? message.id, computeFloorMap(currentChatHistory));
+        }
+        return existingMessageDom;
     }
 
     if (!chatMessagesDiv || !electronAPI || !markedInstance) {
@@ -1206,7 +1356,21 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true)
         message.id = `msg_${message.timestamp}_${Math.random().toString(36).substring(2, 9)}`;
     }
 
-    const { messageItem, contentDiv, avatarImg, senderNameDiv } = createMessageSkeleton(message, globalSettings, currentSelectedItem);
+    const { messageItem, contentDiv, avatarImg, senderNameDiv } = createMessageSkeleton(
+        message,
+        globalSettings,
+        currentSelectedItem,
+        { document: mainRendererReferences.document, window: mainRendererReferences.window }
+    );
+    applyKnownMessageHeight(messageItem, message, renderRoot, renderContext.expectedShellWidth);
+    if (floorProjectionEnabled) {
+        applyMessageFloor(messageItem, message.id, computeFloorMap(currentChatHistory));
+    }
+    renderContext.batchOwned?.add(messageItem);
+    // DOM 气泡拥有只用于交互解析的消息快照。JEV 的历史同步可能在右键事件
+    // 到达时正处于替换窗口，不能因此让一个仍可见的气泡失去上下文菜单。
+    messageItem._vcpMessageModel = message;
+    messageItem.dataset.vcpInitialLoad = isInitialLoad ? 'true' : 'false';
 
     // --- NEW: Scoped CSS Implementation ---
     let scopeId = null;
@@ -1216,73 +1380,52 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true)
     }
     // --- END Scoped CSS Implementation ---
 
-
-    // 先确定颜色值（但不应用）
-    let avatarColorToUse;
-    let avatarUrlToUse; // This was the missing variable
-    let customBorderColor = null; // 自定义边框颜色
-    let customNameColor = null; // 自定义名称颜色
-    let shouldApplyColorToName = false; // 是否应该将头像颜色也应用到名称
-    let useThemeColors = false; // 是否使用主题颜色
-    
-    if (message.role === 'user') {
-        avatarColorToUse = globalSettings.userAvatarCalculatedColor;
-        avatarUrlToUse = globalSettings.userAvatarUrl;
-        // 检查用户是否启用了"会话中使用主题颜色"
-        useThemeColors = globalSettings.userUseThemeColorsInChat || false;
-        
-        if (!useThemeColors) {
-            // 用户消息：获取自定义颜色（仅在未启用主题颜色时应用）
-            customBorderColor = globalSettings.userAvatarBorderColor;
-            customNameColor = globalSettings.userNameTextColor;
-        }
-        // 用户消息：头像颜色也应用到名称
-        shouldApplyColorToName = true;
-    } else if (message.role === 'assistant') {
-        if (message.isGroupMessage) {
-            avatarColorToUse = message.avatarColor;
-            avatarUrlToUse = message.avatarUrl;
-            // 群组消息中的Agent，获取其自定义颜色
-            if (message.agentId) {
-                const agentConfig = currentSelectedItem?.config?.agents?.find(a => a.id === message.agentId);
-                if (agentConfig) {
-                    useThemeColors = agentConfig.useThemeColorsInChat || false;
-                    if (!useThemeColors) {
-                        customBorderColor = agentConfig.avatarBorderColor;
-                        customNameColor = agentConfig.nameTextColor;
-                    }
-                }
-            }
-        } else if (currentSelectedItem) {
-            avatarColorToUse = currentSelectedItem.config?.avatarCalculatedColor
-                            || currentSelectedItem.avatarCalculatedColor
-                            || currentSelectedItem.config?.avatarColor
-                            || currentSelectedItem.avatarColor;
-            avatarUrlToUse = currentSelectedItem.avatarUrl;
-            
-            // 非群组消息，获取当前Agent的设置
-            const agentConfig = currentSelectedItem.config || currentSelectedItem;
-            if (agentConfig) {
-                useThemeColors = agentConfig.useThemeColorsInChat || false;
-                if (!useThemeColors) {
-                    customBorderColor = agentConfig.avatarBorderColor;
-                    customNameColor = agentConfig.nameTextColor;
-                }
-            }
-        }
-    }
+    const applyAvatar = avatarPresenter.prepare({
+        message, messageItem, avatarImg, senderNameDiv, globalSettings,
+        currentSelectedItem, mainRendererReferences, electronAPI,
+    });
 
     // 先添加到DOM
     if (appendToDom) {
-        chatMessagesDiv.appendChild(messageItem);
+        if (renderSessionId !== null && !isRenderSessionActive(renderSessionId)) {
+            return null;
+        }
+        renderRoot.appendChild(messageItem);
+        mainRendererReferences.messageCommands.syncNextUiEmptyStateWithMessages?.();
         // 观察新消息的可见性
-        visibilityOptimizer.observeMessage(messageItem);
+        observeRenderedMessage(messageItem);
     }
 
-    if (message.isThinking) {
+    const isActiveStreamRequest = message.role === 'assistant'
+        && typeof streamManager.isMessageActive === 'function'
+        && streamManager.isMessageActive(message.id);
+    const hostedSegments = message.role === 'assistant' && Array.isArray(message.assistantSegments)
+        ? message.assistantSegments : null;
+    const messageTextIsEmpty = !hostedSegments && (message.content === null
+        || message.content === undefined
+        || (typeof message.content === 'string' && message.content.trim() === ''));
+
+    const preEvictKnown = !appendToDom && renderContext.preEvictMap?.get?.(message.id);
+    if (preEvictKnown && !isActiveStreamRequest && !message.isThinking) {
+        contentDiv._vcpRenderRevision = 1;
+        messageItem._vcp_mountCold = () => {
+            retainMessagePreviewText(contentDiv, preEvictKnown.previewText);
+            return offscreenWindow?.observeCold?.(messageItem, {
+                shellHeight: preEvictKnown.shellHeight,
+                contentHeight: preEvictKnown.contentHeight,
+                content: contentDiv,
+                rootWidth: preEvictKnown.containerWidth || preEvictKnown.width,
+            }) === true;
+        };
+        messageItem._vcp_renderSessionId = renderSessionId;
+    } else if (message.isThinking || (isActiveStreamRequest && messageTextIsEmpty)) {
         contentDiv.innerHTML = `<span class="thinking-indicator">${message.content || '思考中'}<span class="thinking-indicator-dots">...</span></span>`;
-        messageItem.classList.add('thinking');
+        messageItem.classList.add(message.isThinking ? 'thinking' : 'streaming');
     } else {
+        // 切回仍在后台运行且已经产生内容的会话时，恢复可中止的流式状态。
+        if (isActiveStreamRequest) {
+            messageItem.classList.add('streaming');
+        }
         let textToRender = "";
         if (typeof message.content === 'string') {
             textToRender = message.content;
@@ -1291,320 +1434,183 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true)
             textToRender = message.content.text;
         } else if (message.content === null || message.content === undefined) {
             textToRender = ""; // Handle null or undefined content gracefully
-             console.warn('[MessageRenderer] message.content is null or undefined for message ID:', message.id);
+            console.warn('[MessageRenderer] message.content is null or undefined for message ID:', message.id);
         } else {
             // Fallback for other unexpected object structures, log and use a placeholder
             console.warn('[MessageRenderer] Unexpected message.content type. Message ID:', message.id, 'Content:', JSON.stringify(message.content));
             textToRender = "[消息内容格式异常]";
         }
-        
-        // Apply special formatting for user button clicks
-        if (message.role === 'user') {
-            textToRender = transformUserButtonClick(textToRender);
-            textToRender = transformVCPChatCanvas(textToRender);
-        } else if (message.role === 'assistant' && scopeId) {
-            // --- 🟢 关键修复：先保护代码块，再提取样式 ---
-            // 这样可以避免代码块内的 <style> 被误当作真正的样式注入
-            const codeBlocksForStyleProtection = [];
-            const textWithProtectedBlocks = textToRender.replace(CODE_FENCE_REGEX, (match) => {
-                const placeholder = `__VCP_STYLE_PROTECT_${codeBlocksForStyleProtection.length}__`;
-                codeBlocksForStyleProtection.push(match);
-                return placeholder;
-            });
-            
-            // 现在只会匹配代码块外的 <style> 标签
-            const { processedContent: contentWithoutStyles } = processAndInjectScopedCss(textWithProtectedBlocks, scopeId);
-            
-            // 恢复代码块
-            textToRender = contentWithoutStyles;
-            codeBlocksForStyleProtection.forEach((block, i) => {
-                const placeholder = `__VCP_STYLE_PROTECT_${i}__`;
-                textToRender = textToRender.replace(placeholder, block);
-            });
-            // --- 修复结束 ---
-        }
-        
+
         // --- 按“对话轮次”计算深度 ---
-        // 如果是新消息，它此时还不在 history 数组里，先临时加进去计算
-        const historyForDepthCalc = currentChatHistory.some(m => m.id === message.id)
-            ? [...currentChatHistory]
-            : [...currentChatHistory, message];
-        const depth = calculateDepthByTurns(message.id, historyForDepthCalc);
+        // 历史批量渲染时优先使用预计算 depthMap，避免每条消息重复扫描完整 history。
+        // 如果是实时新消息，它此时可能还不在 history 数组里，则保留原有临时追加兜底逻辑。
+        const precomputedDepth = renderContext.depthMap?.get?.(message.id);
+        const depth = precomputedDepth !== undefined
+            ? precomputedDepth
+            : calculateDepthByTurns(
+                message.id,
+                currentChatHistory.some(m => m.id === message.id)
+                    ? [...currentChatHistory]
+                    : [...currentChatHistory, message]
+            );
         // --- 深度计算结束 ---
 
-        // --- 应用前端正则规则 ---
-        // 核心修复：将正则规则应用移出 preprocessFullContent，以避免在流式传输的块上执行
-        // 这样可以确保正则表达式在完整的消息内容上运行
-        const agentConfigForRegex = currentSelectedItem?.config || currentSelectedItem;
-        if (agentConfigForRegex?.stripRegexes && Array.isArray(agentConfigForRegex.stripRegexes)) {
-            textToRender = applyFrontendRegexRules(textToRender, agentConfigForRegex.stripRegexes, message.role, depth);
+        if (!hostedSegments) {
+            textToRender = prepareFinalTextForRender(message.id, textToRender, message.role, currentChatHistory, depth).text;
+            if (message.role === 'assistant') textToRender = processAssistantScopedHtmlContent(textToRender, scopeId, messageItem);
         }
-        // --- 正则规则应用结束 ---
 
-        const processedContent = preprocessFullContent(textToRender, globalSettings, message.role, depth);
-        let rawHtml = markedInstance.parse(processedContent);
-        
+        const templateOptions = { message, settings: globalSettings, messageRole: message.role, depth };
+        const useHistoryTemplate = isInitialLoad && !appendToDom && !renderContext.forceSyncTemplate;
+        const preparedSegments = hostedSegments ? prepareHostedMessage(hostedSegments, messageItem, depth) : null;
+        let rawHtml = preparedSegments
+            ? useHistoryTemplate
+                ? await renderHostedHistoryTemplate(preparedSegments, messageItem.ownerDocument,
+                    templateOptions, renderRoot, renderSessionId, message)
+                : renderHostedAssistantSegments(preparedSegments, source => renderMarkdownToHtml(source, templateOptions), messageItem.ownerDocument)
+            : useHistoryTemplate
+                ? await renderHistoryTemplate(textToRender, templateOptions, renderRoot, renderSessionId, message)
+                : renderMarkdownToHtml(textToRender, templateOptions);
+        if (rawHtml === null || rendererDisposed || !isRenderSessionActive(renderSessionId)) {
+            releaseUnMountedHtml(rawHtml);
+            cleanupMessageDomResources(messageItem);
+            renderContext.batchOwned?.delete(messageItem);
+            if (!rendererDisposed && isRenderSessionActive(renderSessionId) && !renderContext.forceSyncTemplate) {
+                const latest = mainRendererReferences.currentChatHistoryRef.get().find(item => item.id === message.id);
+                if (latest) return renderMessage(latest, isInitialLoad, appendToDom, renderSessionId,
+                    { ...renderContext, forceSyncTemplate: true });
+            }
+            return null;
+        }
+
         // 修复：清理 Markdown 解析器可能生成的损坏的 SVG viewBox 属性
         // 错误 "Unexpected end of attribute" 表明 viewBox 的值不完整, 例如 "0 "
         rawHtml = rawHtml.replace(/viewBox="0 "/g, 'viewBox="0 0 24 24"');
-        
-            // Synchronously set the base HTML content
-            const finalHtml = rawHtml;
-            contentDiv.innerHTML = finalHtml;
 
-            // Define the post-processing logic as a function.
-            // This allows us to control WHEN it gets executed.
-            const runPostRenderProcessing = async () => {
-                // This function should only be called when messageItem is connected to the DOM.
-                
-                // Process images, attachments, and synchronous content first.
-                setContentAndProcessImages(contentDiv, finalHtml, message.id);
-                renderAttachments(message, contentDiv);
-                contentProcessor.processRenderedContent(contentDiv, globalSettings);
-                await renderMermaidDiagrams(contentDiv); // Render mermaid diagrams
+        // Synchronously set the base HTML content
+        setContentAndProcessImages(contentDiv, rawHtml, message.id);
+        contentDiv._vcpRenderRevision = 1;
+        bindLazyTools(contentDiv);
+        // 工具卡片的折叠/分组/整轮折叠必须在首帧之前定好。历史加载会先显示基础 DOM
+        // 再做后处理；若等到后处理才套用，用户会先看到未折叠的原始卡片再收起。
+        toolPresentation?.apply(contentDiv);
 
-                // Defer TreeWalker-based highlighters with a hardcoded delay to ensure the DOM is stable.
-                setTimeout(() => {
-                    if (contentDiv && contentDiv.isConnected) {
-                        contentProcessor.highlightAllPatternsInMessage(contentDiv);
-                    }
-                }, 0);
+        // [Pretext集成] 延后填充文本高度缓存，避免阻塞首屏与批量历史渲染。
+        // 必须传入当前消息自己的内容节点；传聊天根会令 querySelector 始终命中
+        // 第一条 .md-content，导致所有消息争用同一个 idle handle。
+        if (hostedSegments || !templateOptions.workerCompiled) scheduleMessagePretextEstimate(message.id, textToRender, contentDiv);
+        if (templateOptions.estimatedHeight > 0) contentDiv.dataset.vcpEstimatedHeight = String(templateOptions.estimatedHeight);
 
-                // Finally, process any animations and execute scripts/3D scenes.
-                processAnimationsInContent(contentDiv);
-            };
-
-            // If we are appending directly to the DOM, schedule the processing immediately.
-            if (appendToDom) {
-                // We still use requestAnimationFrame to ensure the element is painted before we process it.
-                requestAnimationFrame(() => runPostRenderProcessing());
-            } else {
-                // If not, attach the processing function to the element itself.
-                // The caller (e.g., a batch renderer) will be responsible for executing it
-                // AFTER the element has been attached to the DOM.
-                messageItem._vcp_process = () => runPostRenderProcessing();
+        const initialRevision = contentDiv._vcpRenderRevision;
+        // Define the post-processing logic as a function.
+        // This allows us to control WHEN it gets executed.
+        let heavyProcessing = null;
+        const runPostRenderProcessingOnce = async (postOptions = {}) => {
+            if (!isRenderSessionActive(renderSessionId) || !messageItem.isConnected || !contentDiv.isConnected
+                || contentDiv._vcpRenderRevision !== initialRevision
+                || isActiveStreamRequest || streamManager.isMessageActive?.(message.id)) {
+                return;
             }
-        }
-    
-    // 然后应用颜色（现在 messageItem.isConnected 是 true）
-    if ((message.role === 'user' || message.role === 'assistant') && avatarImg && senderNameDiv) {
-        const applyColorToElements = (colorStr) => {
-            if (colorStr) {
-                console.debug(`[DEBUG] Applying color ${colorStr} to message item ${messageItem.dataset.messageId}`);
-                messageItem.style.setProperty('--dynamic-avatar-color', colorStr);
-                
-                // 后备方案：直接应用到avatarImg
-                if (avatarImg) {
-                    avatarImg.style.borderColor = colorStr;
-                    avatarImg.style.borderWidth = '2px';
-                    avatarImg.style.borderStyle = 'solid';
-                }
-                
-                // 如果需要，也应用到名称
-                if (shouldApplyColorToName && senderNameDiv) {
-                    senderNameDiv.style.color = colorStr;
-                }
-            } else {
-                console.debug(`[DEBUG] No color to apply, using default`);
-                messageItem.style.removeProperty('--dynamic-avatar-color');
-            }
+
+            return renderPostProcessedHtml(contentDiv, null, {
+                messageId: message.id,
+                message,
+                settings: globalSettings,
+                renderSessionId,
+                runHeavy: postOptions.runHeavy !== false,
+                includeAttachments: contentDiv.dataset.vcpAttachmentsProcessed !== 'true',
+                allowAutoMermaidRepair: renderContext.allowAutoMermaidRepair === true && message.role === 'assistant'
+            });
         };
 
-        // 如果启用了主题颜色模式，不应用任何自定义颜色，让CSS主题接管
-        if (useThemeColors) {
-            console.debug(`[DEBUG] Using theme colors for message ${messageItem.dataset.messageId}`);
-            messageItem.style.removeProperty('--dynamic-avatar-color');
-            if (avatarImg) {
-                avatarImg.style.removeProperty('border-color');
-            }
-            if (senderNameDiv) {
-                senderNameDiv.style.removeProperty('color');
-            }
-        } else if (customBorderColor && avatarImg) {
-            // 优先应用自定义颜色（如果启用且未启用主题颜色）
-            console.debug(`[DEBUG] Applying custom border color ${customBorderColor} to avatar`);
-            avatarImg.style.borderColor = customBorderColor;
-            avatarImg.style.borderWidth = '2px';
-            avatarImg.style.borderStyle = 'solid';
-        } else if (avatarColorToUse) {
-            // 没有自定义颜色或禁用时，使用计算的颜色
-            applyColorToElements(avatarColorToUse);
-        } else if (avatarUrlToUse && !avatarUrlToUse.includes('default_')) { // No persisted color, try to extract
-            // 🟢 Non-blocking color calculation
-            // Immediately apply a default border, which will be overridden if color extraction succeeds.
-            if (avatarImg) {
-                avatarImg.style.borderColor = 'var(--border-color)';
-            }
+        const runPostRenderProcessing = (postOptions = {}) => {
+            if (postOptions.runHeavy === false) return runPostRenderProcessingOnce(postOptions);
+            // Visibility activation may race the initial batch while math yields.
+            // One content revision must never have two formula writers.
+            if (heavyProcessing) return heavyProcessing;
+            heavyProcessing = runPostRenderProcessingOnce(postOptions).finally(() => { heavyProcessing = null; });
+            return heavyProcessing;
+        };
 
-            getDominantAvatarColorCached(avatarUrlToUse).then(dominantColor => {
-                if (dominantColor && messageItem.isConnected) {
-                    // 只有在没有自定义边框颜色时才应用提取的颜色到边框
-                    if (!customBorderColor) {
-                        applyColorToElements(dominantColor);
-                    } else if (shouldApplyColorToName && senderNameDiv) {
-                        // 如果有自定义边框颜色但需要应用颜色到名称，单独处理
-                        senderNameDiv.style.color = dominantColor;
-                    }
-                    
-                    // Persist the extracted color
-                    let typeToSave, idToSaveFor;
-                    if (message.role === 'user') {
-                        typeToSave = 'user'; idToSaveFor = 'user_global';
-                    } else if (message.isGroupMessage && message.agentId) {
-                        typeToSave = 'agent'; idToSaveFor = message.agentId;
-                    } else if (currentSelectedItem && currentSelectedItem.type === 'agent') {
-                        typeToSave = 'agent'; idToSaveFor = currentSelectedItem.id;
-                    }
+        messageItem._vcp_activateHeavy = async () => {
+            if (heavyProcessing) await heavyProcessing;
+            if (messageItem.dataset.vcpHeavyActivated === 'true') return;
+            return runPostRenderProcessing({ runHeavy: true });
+        };
 
-                    if (typeToSave && idToSaveFor) {
-                        electronAPI.saveAvatarColor({ type: typeToSave, id: idToSaveFor, color: dominantColor })
-                            .then(result => {
-                                if (result.success) {
-                                    if (typeToSave === 'user') {
-                                        mainRendererReferences.globalSettingsRef.set({...globalSettings, userAvatarCalculatedColor: dominantColor });
-                                    } else if (typeToSave === 'agent' && idToSaveFor === currentSelectedItem.id) {
-                                        if (currentSelectedItem.config) {
-                                            currentSelectedItem.config.avatarCalculatedColor = dominantColor;
-                                        } else {
-                                            currentSelectedItem.avatarCalculatedColor = dominantColor;
-                                        }
-                                    }
-                                }
-                            });
-                    }
-                }
-            }).catch(err => {
-                console.warn(`[Color] Failed to extract dominant color for ${avatarUrlToUse}:`, err);
-                // The default border is already applied, so no further action is needed on error.
-            });
-        } else if (!customBorderColor) { // Default avatar or no URL, reset to theme defaults (only if no custom color)
-            // Remove the custom property. The CSS will automatically use its fallback values.
-            messageItem.style.removeProperty('--dynamic-avatar-color');
-        }
-        
-        // 应用自定义名称文字颜色
-        if (customNameColor && senderNameDiv) {
-            console.debug(`[DEBUG] Applying custom name color ${customNameColor} to sender name`);
-            senderNameDiv.style.color = customNameColor;
-        }
-        
-        // 应用会话样式CSS到聊天消息
-        if (message.role === 'assistant') {
-            let chatCss = '';
-            
-            if (message.isGroupMessage && message.agentId) {
-                // 群组消息中的Agent
-                const agentConfig = currentSelectedItem?.config?.agents?.find(a => a.id === message.agentId);
-                chatCss = agentConfig?.chatCss || '';
-            } else if (currentSelectedItem) {
-                // 非群组消息
-                const agentConfig = currentSelectedItem.config || currentSelectedItem;
-                chatCss = agentConfig?.chatCss || '';
-            }
-            
-            // 通过动态注入<style>标签应用会话CSS
-            if (chatCss && chatCss.trim()) {
-                console.debug(`[DEBUG] Applying chat CSS to message ${message.id}:`, chatCss);
-                
-                // 为此消息创建唯一的scope ID
-                const chatScopeId = `vcp-chat-${message.id}`;
-                messageItem.setAttribute('data-chat-scope', chatScopeId);
-                
-                // 检查是否已存在相同的style标签
-                let existingStyle = document.head.querySelector(`style[data-chat-scope-id="${chatScopeId}"]`);
-                if (existingStyle) {
-                    existingStyle.remove();
-                }
-                
-                // 创建scoped CSS（为当前消息添加作用域）
-                const scopedChatCss = `[data-chat-scope="${chatScopeId}"] ${chatCss}`;
-                
-                // 注入到<head>
-                const styleElement = document.createElement('style');
-                styleElement.type = 'text/css';
-                styleElement.setAttribute('data-chat-scope-id', chatScopeId);
-                styleElement.textContent = scopedChatCss;
-                document.head.appendChild(styleElement);
-            }
+        // If we are appending directly to the DOM, schedule the processing immediately.
+        if (appendToDom) {
+            // We still use requestAnimationFrame to ensure the element is painted before we process it.
+            void renderTaskOwner.animationFrame(renderRoot, () => {
+                if (!isRenderSessionActive(renderSessionId) || !messageItem.isConnected) return;
+                return runPostRenderProcessing();
+            }).catch(error => console.warn('[MessageRenderer] deferred post-processing failed:', error));
+        } else {
+            // If not, attach the processing function to the element itself.
+            // The caller (e.g., a batch renderer) will be responsible for executing it
+            // AFTER the element has been attached to the DOM.
+            messageItem._vcp_process = (postOptions = {}) => {
+                if (!isRenderSessionActive(renderSessionId) || !messageItem.isConnected) return;
+                return runPostRenderProcessing(postOptions);
+            };
+            messageItem._vcp_renderSessionId = renderSessionId;
         }
     }
 
+    applyAvatar();
+    applyChatStyles(messageItem, message, currentSelectedItem);
 
     // Attachments and content processing are now deferred within a requestAnimationFrame
     // to prevent race conditions during history loading. See the block above.
-   
-   // The responsibility of updating the history array is now moved to the caller (e.g., chatManager.handleSendMessage)
-   // to ensure a single source of truth and prevent race conditions.
-   /*
-   if (!isInitialLoad && !message.isThinking) {
-        const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
-        currentChatHistoryArray.push(message);
-        mainRendererReferences.currentChatHistoryRef.set(currentChatHistoryArray); // Update the ref
 
-        if (currentSelectedItem.id && mainRendererReferences.currentTopicIdRef.get()) {
-             if (currentSelectedItem.type === 'agent') {
-                electronAPI.saveChatHistory(currentSelectedItem.id, mainRendererReferences.currentTopicIdRef.get(), currentChatHistoryArray);
-             } else if (currentSelectedItem.type === 'group') {
-                // Group history is usually saved by groupchat.js in main process after AI response
-             }
-        }
-    }
-    */
-    if (isInitialLoad && message.isThinking) {
-        // This case should ideally not happen if thinking messages aren't persisted.
-        // If it does, remove the transient thinking message.
-        const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
+    // History mutation belongs to the caller's mutation authority. This renderer
+    // only projects the message and updates the in-memory view when requested.
+    if (isInitialLoad && message.isThinking && !isActiveStreamRequest) {
+        // 仅清理没有对应活动请求的陈旧思考占位。
+        // 活动异步请求可能在用户切换 Agent/话题后重新加载，不能在这里误删。
+        const currentChatHistoryArray = [...mainRendererReferences.currentChatHistoryRef.get()];
         const thinkingMsgIndex = currentChatHistoryArray.findIndex(m => m.id === message.id && m.isThinking);
         if (thinkingMsgIndex > -1) {
             currentChatHistoryArray.splice(thinkingMsgIndex, 1);
             mainRendererReferences.currentChatHistoryRef.set(currentChatHistoryArray);
         }
+        cleanupMessageDomResources(messageItem);
+        renderContext.batchOwned?.delete(messageItem);
         messageItem.remove();
         return null;
     }
 
-   // Highlighting is now part of processRenderedContent
-   
-   if (appendToDom) {
-       mainRendererReferences.uiHelper.scrollToBottom();
-   }
-   return messageItem;
+    // Highlighting is now part of processRenderedContent
+
+    if (appendToDom) {
+        // 主动发送用户消息代表一次明确的“回到底部继续对话”意图。
+        // 强制请求仍受滚动代际保护：若用户在下一帧执行前立即上滚，
+        // uiHelper 会取消该请求，不会把用户重新拉回底部。
+        const shouldReengageBottomFollow = message.role === 'user' && !isInitialLoad;
+        mainRendererReferences.uiHelper.scrollToBottom({
+            force: shouldReengageBottomFollow
+        });
+    }
+    return messageItem;
 }
 
 function startStreamingMessage(message, messageItem = null) {
+    const item = messageItem || queryMessageItemById(mainRendererReferences.chatMessagesDiv, message?.id);
+    if (item) offscreenWindow?.unobserve(item);
     return streamManager.startStreamingMessage(message, messageItem);
 }
 
+function discardStreamingMessage(messageId) {
+    return streamManager.discardStreamingMessage(messageId);
+}
 
 function appendStreamChunk(messageId, chunkData, context) {
     streamManager.appendStreamChunk(messageId, chunkData, context);
 }
 
-async function finalizeStreamedMessage(messageId, finishReason, context) {
-    // 责任完全在 streamManager 内部，它应该使用自己拼接好的文本。
-    // 我们现在只传递必要的元数据。
-    await streamManager.finalizeStreamedMessage(messageId, finishReason, context);
-
-    // --- 核心修复：流式结束后，对完整内容重新应用前端正则 ---
-    // 这是为了解决流式传输导致正则表达式（如元思考链）被分割而无法匹配的问题
-    const finalMessage = mainRendererReferences.currentChatHistoryRef.get().find(m => m.id === messageId);
-    if (finalMessage) {
-        // 使用 updateMessageContent 来安全地重新渲染消息，这将触发我们之前添加的正则逻辑
-        updateMessageContent(messageId, finalMessage.content);
-    }
-    // --- 修复结束 ---
-
-    // After the stream is finalized in the DOM, find the message and render any mermaid blocks.
-    const messageItem = mainRendererReferences.chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
-    if (messageItem) {
-        const contentDiv = messageItem.querySelector('.md-content');
-        if (contentDiv) {
-            await renderMermaidDiagrams(contentDiv);
-        }
-    }
+function projectStreamTerminal(messageId, finishReason, context, finalPayload = null) {
+    return streamManager.projectStreamTerminal(messageId, finishReason, context, finalPayload);
 }
-
-
 
 /**
  * Renders a full, non-streamed message, replacing a 'thinking' placeholder.
@@ -1613,12 +1619,13 @@ async function finalizeStreamedMessage(messageId, finishReason, context) {
  * @param {string} agentName - The name of the agent sending the message.
  * @param {string} agentId - The ID of the agent sending the message.
  */
-async function renderFullMessage(messageId, fullContent, agentName, agentId) {
+async function renderFullMessage(messageId, fullContent, agentName, agentId, options = {}) {
     console.debug(`[MessageRenderer renderFullMessage] Rendering full message for ID: ${messageId}`);
-    const { chatMessagesDiv, electronAPI, uiHelper, markedInstance } = mainRendererReferences;
+    const { chatMessagesDiv: defaultChatMessagesDiv } = mainRendererReferences;
+    const chatMessagesDiv = options.root || defaultChatMessagesDiv;
+    const coldItem = queryMessageItemById(chatMessagesDiv, messageId);
+    if (coldItem) offscreenWindow?.unobserve(coldItem);
     const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
-    const currentSelectedItem = mainRendererReferences.currentSelectedItemRef.get();
-    const currentTopicIdVal = mainRendererReferences.currentTopicIdRef.get();
 
     // --- Update History First ---
     const messageIndex = currentChatHistoryArray.findIndex(msg => msg.id === messageId);
@@ -1630,29 +1637,22 @@ async function renderFullMessage(messageId, fullContent, agentName, agentId) {
         message.name = agentName || message.name;
         message.agentId = agentId || message.agentId;
         mainRendererReferences.currentChatHistoryRef.set([...currentChatHistoryArray]);
-
-        // Save history
-        if (currentSelectedItem && currentSelectedItem.id && currentTopicIdVal && currentSelectedItem.type === 'group') {
-            if (electronAPI.saveGroupChatHistory) {
-                try {
-                    await electronAPI.saveGroupChatHistory(currentSelectedItem.id, currentTopicIdVal, currentChatHistoryArray.filter(m => !m.isThinking));
-                } catch (error) {
-                    console.error(`[MR renderFullMessage] FAILED to save GROUP history for ${currentSelectedItem.id}, topic ${currentTopicIdVal}:`, error);
-                }
-            }
-        }
+        // 历史由聊天核心保存（回复的终稿随视图到达），这里只更新画面：窗口不再整份回写群聊历史。
     } else {
         console.warn(`[renderFullMessage] Message ID ${messageId} not found in history. UI will be updated, but history may be inconsistent.`);
         // Even if not in history, we might still want to render it if the DOM element exists (e.g., from a 'thinking' state)
     }
 
-    const messageItem = chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
+    const messageItem = queryMessageItemById(chatMessagesDiv, messageId);
     if (!messageItem) {
         console.debug(`[renderFullMessage] No DOM element for ${messageId}. History updated, UI skipped.`);
         return; // No UI to update, but history is now consistent.
     }
+    const projectedMessage = currentChatHistoryArray.find(msg => msg.id === messageId);
+    if (projectedMessage) messageItem._vcpMessageModel = projectedMessage;
 
     messageItem.classList.remove('thinking', 'streaming');
+    mainRendererReferences.messageCommands.updateSendButtonState?.();
 
     const contentDiv = messageItem.querySelector('.md-content');
     if (!contentDiv) {
@@ -1663,148 +1663,86 @@ async function renderFullMessage(messageId, fullContent, agentName, agentId) {
     // Update timestamp display if it was missing
     const nameTimeBlock = messageItem.querySelector('.name-time-block');
     if (nameTimeBlock && !nameTimeBlock.querySelector('.message-timestamp')) {
-        const timestampDiv = document.createElement('div');
+        const timestampDiv = messageItem.ownerDocument.createElement('div');
         timestampDiv.classList.add('message-timestamp');
         const messageFromHistory = currentChatHistoryArray.find(m => m.id === messageId);
-        timestampDiv.textContent = new Date(messageFromHistory?.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        timestampDiv.textContent = formatMessageTimestamp(messageFromHistory?.timestamp || Date.now());
         nameTimeBlock.appendChild(timestampDiv);
     }
 
     // --- Update DOM ---
     const globalSettings = mainRendererReferences.globalSettingsRef.get();
-    // --- 应用前端正则规则 (修复流式处理问题) ---
-    const agentConfigForRegex = currentSelectedItem?.config || currentSelectedItem;
-    const messageFromHistoryForRegex = currentChatHistoryArray.find(msg => msg.id === messageId);
-    if (agentConfigForRegex?.stripRegexes && Array.isArray(agentConfigForRegex.stripRegexes) && messageFromHistoryForRegex) {
-        const depth = calculateDepthByTurns(messageId, currentChatHistoryArray);
-        fullContent = applyFrontendRegexRules(fullContent, agentConfigForRegex.stripRegexes, messageFromHistoryForRegex.role, depth);
+    const messageFromHistoryForRegex = projectedMessage;
+    const prepared = prepareFinalTextForRender(messageId, fullContent, projectedMessage?.role || 'assistant', currentChatHistoryArray);
+    const messageRoleForRender = prepared.role;
+    let source = prepared.text;
+    if (prepared.role === 'assistant') {
+        messageItem.id ||= generateUniqueId();
+        source = processAssistantScopedHtmlContent(source, messageItem.id, messageItem);
     }
-    // --- 正则规则应用结束 ---
-    const processedFinalText = preprocessFullContent(fullContent, globalSettings, 'assistant');
-    let rawHtml = markedInstance.parse(processedFinalText);
+    const rawHtml = renderMarkdownToHtml(source, {
+        message: projectedMessage, settings: globalSettings, messageRole: prepared.role, depth: prepared.depth,
+    });
 
-    setContentAndProcessImages(contentDiv, rawHtml, messageId);
-
-    // Apply post-processing in two steps
-    // Step 1: Synchronous processing
-    contentProcessor.processRenderedContent(contentDiv, globalSettings);
-    await renderMermaidDiagrams(contentDiv);
-
-    // Step 2: Asynchronous, deferred highlighting for DOM stability with a hardcoded delay
-    setTimeout(() => {
-        if (contentDiv && contentDiv.isConnected) {
-            contentProcessor.highlightAllPatternsInMessage(contentDiv);
-        }
-    }, 0);
-
-    // After content is rendered, run animations/scripts/3D scenes
-    processAnimationsInContent(contentDiv);
+    await renderPostProcessedHtml(contentDiv, rawHtml, {
+        messageId,
+        message: messageFromHistoryForRegex ? { ...messageFromHistoryForRegex, content: fullContent } : null,
+        settings: globalSettings,
+        renderSessionId: getActiveRenderSessionId(chatMessagesDiv),
+        runHeavy: true,
+        includeAttachments: !!messageFromHistoryForRegex,
+        allowAutoMermaidRepair: options.allowAutoMermaidRepair === true && messageRoleForRender === 'assistant'
+    });
 
     mainRendererReferences.uiHelper.scrollToBottom();
 }
 
+async function renderFullMessageProjection(messageId, fullContent, agentName, agentId, root = mainRendererReferences.chatMessagesDiv, options = {}) {
+    return renderFullMessage(messageId, fullContent, agentName, agentId, { ...options, root });
+}
+
 function updateMessageContent(messageId, newContent) {
-    const { chatMessagesDiv, markedInstance, globalSettingsRef } = mainRendererReferences;
-    const messageItem = chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
+    const coldItem = queryMessageItemById(mainRendererReferences.chatMessagesDiv, messageId);
+    if (coldItem) offscreenWindow?.unobserve(coldItem);
+    const { chatMessagesDiv, globalSettingsRef } = mainRendererReferences;
+    const messageItem = queryMessageItemById(chatMessagesDiv, messageId);
     if (!messageItem) return;
 
     const contentDiv = messageItem.querySelector('.md-content');
     if (!contentDiv) return;
 
     const globalSettings = globalSettingsRef.get();
-    let textToRender = (typeof newContent === 'string') ? newContent : (newContent?.text || "[内容格式异常]");
-    
-    // --- 深度计算 (用于历史消息渲染) ---
-    const currentChatHistoryForUpdate = mainRendererReferences.currentChatHistoryRef.get();
-    const messageInHistory = currentChatHistoryForUpdate.find(m => m.id === messageId);
-    
-    // --- 按“对话轮次”计算深度 ---
-    const depthForUpdate = calculateDepthByTurns(messageId, currentChatHistoryForUpdate);
-    // --- 深度计算结束 ---
-    // --- 应用前端正则规则 (修复流式处理问题) ---
-    const currentSelectedItem = mainRendererReferences.currentSelectedItemRef.get();
-    const agentConfigForRegex = currentSelectedItem?.config || currentSelectedItem;
-    if (agentConfigForRegex?.stripRegexes && Array.isArray(agentConfigForRegex.stripRegexes) && messageInHistory) {
-        textToRender = applyFrontendRegexRules(textToRender, agentConfigForRegex.stripRegexes, messageInHistory.role, depthForUpdate);
+    const history = mainRendererReferences.currentChatHistoryRef.get();
+    const messageInHistory = history.find(m => m.id === messageId);
+    const role = messageInHistory?.role || 'assistant';
+    const depth = calculateDepthByTurns(messageId, history);
+    const segments = role === 'assistant' && reconcileEditedAssistantSegments(messageInHistory?.assistantSegments, newContent);
+    const templateOptions = { message: messageInHistory, settings: globalSettings, messageRole: role, depth };
+    if (role === 'assistant') messageItem.id ||= generateUniqueId();
+    let rawHtml;
+    if (Array.isArray(segments)) {
+        const root = messageItem.closest('[data-vcp-projectforge-root]') || chatMessagesDiv;
+        projectForgeTopicSurface.observe(root, { id: messageId, role, content: newContent, assistantSegments: segments });
+        const prepared = prepareHostedMessage(segments, messageItem, depth);
+        rawHtml = renderHostedAssistantSegments(prepared, text => renderMarkdownToHtml(text, templateOptions), contentDiv.ownerDocument);
+    } else {
+        let { text } = prepareFinalTextForRender(messageId, newContent, role, history, depth);
+        if (role === 'assistant') text = processAssistantScopedHtmlContent(text, messageItem.id, messageItem);
+        rawHtml = renderMarkdownToHtml(text, templateOptions);
     }
-    // --- 正则规则应用结束 ---
-    const processedContent = preprocessFullContent(textToRender, globalSettings, messageInHistory?.role || 'assistant', depthForUpdate);
-    let rawHtml = markedInstance.parse(processedContent);
 
     // --- Post-Render Processing (aligned with renderMessage logic) ---
 
-    // 1. Set content and process images
-    setContentAndProcessImages(contentDiv, rawHtml, messageId);
-
-    // 2. Re-render attachments if they exist
-    if (messageInHistory) {
-        const existingAttachments = contentDiv.querySelector('.message-attachments');
-        if (existingAttachments) existingAttachments.remove();
-        renderAttachments({ ...messageInHistory, content: newContent }, contentDiv);
-    }
-
-    // 3. Synchronous processing (KaTeX, buttons, etc.)
-    contentProcessor.processRenderedContent(contentDiv, globalSettings);
-    renderMermaidDiagrams(contentDiv); // Fire-and-forget async rendering
-
-    // 4. Asynchronous, deferred highlighting for DOM stability
-    setTimeout(() => {
-        if (contentDiv && contentDiv.isConnected) {
-            contentProcessor.highlightAllPatternsInMessage(contentDiv);
-        }
-    }, 0);
-
-    // 5. Re-run animations/scripts/3D scenes
-    processAnimationsInContent(contentDiv);
-}
-
-// Expose methods to renderer.js
-/**
- * Renders a complete chat history with progressive loading for better UX.
- * First shows the latest 5 messages, then loads older messages in batches of 10.
- * @param {Array<Message>} history The chat history to render.
- * @param {Object} options Rendering options
- * @param {number} options.initialBatch - Number of latest messages to show first (default: 5)
- * @param {number} options.batchSize - Size of subsequent batches (default: 10)
- * @param {number} options.batchDelay - Delay between batches in ms (default: 100)
- */
-async function renderHistory(history, options = {}) {
-    const {
-        initialBatch = 5,
-        batchSize = 10,
-        batchDelay = 100
-    } = options;
-
-    // 核心修复：在开始批量渲染前，只等待一次依赖项。
-    await emoticonUrlFixer.initialize(mainRendererReferences.electronAPI);
-
-    if (!history || history.length === 0) {
-        return Promise.resolve();
-    }
-
-    // 如果消息数量很少，直接使用原来的方式渲染
-    if (history.length <= initialBatch) {
-        return renderHistoryLegacy(history);
-    }
-
-    console.debug(`[MessageRenderer] 开始分批渲染 ${history.length} 条消息，首批 ${initialBatch} 条，后续每批 ${batchSize} 条`);
-
-    // 分离最新的消息和历史消息
-    const latestMessages = history.slice(-initialBatch);
-    const olderMessages = history.slice(0, -initialBatch);
-
-    // 第一阶段：立即渲染最新的消息
-    await renderMessageBatch(latestMessages, true);
-    console.debug(`[MessageRenderer] 首批 ${latestMessages.length} 条最新消息已渲染`);
-
-    // 第二阶段：分批渲染历史消息（从旧到新）
-    if (olderMessages.length > 0) {
-        await renderOlderMessagesInBatches(olderMessages, batchSize, batchDelay);
-    }
-
-    // 最终滚动到底部
-    mainRendererReferences.uiHelper.scrollToBottom();
-    console.debug(`[MessageRenderer] 所有 ${history.length} 条消息渲染完成`);
+    void renderPostProcessedHtml(contentDiv, rawHtml, {
+        messageId,
+        message: messageInHistory ? { ...messageInHistory, content: newContent } : null,
+        settings: globalSettings,
+        renderSessionId: getActiveRenderSessionId(contentDiv.closest('[data-vcp-projectforge-root]')),
+        runHeavy: true,
+        includeAttachments: !!messageInHistory
+    }).catch(error => {
+        console.error(`[MessageRenderer] Failed to post-process updated message ${messageId}:`, error);
+    });
 }
 
 /**
@@ -1812,188 +1750,230 @@ async function renderHistory(history, options = {}) {
  * @param {Array<Message>} messages 要渲染的消息数组
  * @param {boolean} scrollToBottom 是否滚动到底部
  */
-async function renderMessageBatch(messages, scrollToBottom = false) {
-    const fragment = document.createDocumentFragment();
-    const messageElements = [];
-
-    // 使用 Promise.allSettled 避免单个失败影响整体
-    const results = await Promise.allSettled(
-        messages.map(msg => renderMessage(msg, true, false))
-    );
-
-    results.forEach((result, index) => {
-        if (result.status === 'fulfilled' && result.value) {
-            messageElements.push(result.value);
-        } else {
-            console.error(`Failed to render message ${messages[index].id}:`,
-                result.reason);
-        }
-    });
-
-    // 一次性添加到 fragment
-    messageElements.forEach(el => fragment.appendChild(el));
-    
-    // 使用 requestAnimationFrame 确保 DOM 更新不阻塞 UI
-    return new Promise(resolve => {
-        requestAnimationFrame(() => {
-            // Step 1: Append all elements to the DOM at once.
-            mainRendererReferences.chatMessagesDiv.appendChild(fragment);
-            
-            // Step 2: Now that they are in the DOM, run the deferred processing for each.
-            messageElements.forEach(el => {
-                // 观察批量渲染的消息
-                visibilityOptimizer.observeMessage(el);
-                
-                if (typeof el._vcp_process === 'function') {
-                    el._vcp_process();
-                    delete el._vcp_process; // Clean up to avoid memory leaks
-                }
-            });
-
-            if (scrollToBottom) {
-                mainRendererReferences.uiHelper.scrollToBottom();
-            }
-            resolve();
-        });
-    });
+function shouldRunHeavyForMessage(messageItem, renderContext = {}) {
+    if (renderContext.forceHeavy === true) return true;
+    if (renderContext.deferHeavy === true) {
+        return visibilityOptimizer.isMessageInHotZone?.(messageItem) === true;
+    }
+    return true;
 }
 
-/**
- * 分批渲染历史消息
- * @param {Array<Message>} olderMessages 历史消息数组
- * @param {number} batchSize 每批大小
- * @param {number} batchDelay 批次间延迟
- */
-/**
- * 智能批量渲染：使用 requestIdleCallback 在浏览器空闲时渲染
- */
-async function renderOlderMessagesInBatches(olderMessages, batchSize, batchDelay) {
-    const totalBatches = Math.ceil(olderMessages.length / batchSize);
-    
-    for (let i = totalBatches - 1; i >= 0; i--) {
-        const startIndex = i * batchSize;
-        const endIndex = Math.min(startIndex + batchSize, olderMessages.length);
-        const batch = olderMessages.slice(startIndex, endIndex);
-        
-        // 创建批次 fragment
-        const batchFragment = document.createDocumentFragment();
-        const elementsForProcessing = [];
-        
-        for (const msg of batch) {
-            const messageElement = await renderMessage(msg, true, false);
-            if (messageElement) {
-                batchFragment.appendChild(messageElement);
-                elementsForProcessing.push(messageElement);
-            }
+function processDeferredMessageElement(el, renderSessionId, renderContext = {}) {
+    if (!isRenderSessionActive(renderSessionId) || !el.isConnected) {
+        if (typeof el._vcp_process === 'function') {
+            delete el._vcp_process;
         }
-        
-        // 🟢 使用 requestIdleCallback 在空闲时插入（降级到 requestAnimationFrame）
-        await new Promise(resolve => {
-            const insertBatch = () => {
-                const chatMessagesDiv = mainRendererReferences.chatMessagesDiv;
-                let insertPoint = chatMessagesDiv.firstChild;
-                while (insertPoint?.classList?.contains('topic-timestamp-bubble')) {
-                    insertPoint = insertPoint.nextSibling;
-                }
-                
-                if (insertPoint) {
-                    chatMessagesDiv.insertBefore(batchFragment, insertPoint);
-                } else {
-                    chatMessagesDiv.appendChild(batchFragment);
-                }
+        delete el._vcp_mountCold;
+        delete el._vcp_renderSessionId;
+        return;
+    }
 
-                elementsForProcessing.forEach(el => {
-                    // 观察批量渲染的历史消息
-                    visibilityOptimizer.observeMessage(el);
+    if (typeof el._vcp_mountCold === 'function') {
+        const mountedCold = el._vcp_mountCold();
+        delete el._vcp_mountCold;
+        delete el._vcp_renderSessionId;
+        if (mountedCold) return;
+    }
 
-                    if (typeof el._vcp_process === 'function') {
-                        el._vcp_process();
-                        delete el._vcp_process;
-                    }
-                });
+    observeRenderedMessage(el);
 
-                resolve();
-            };
+    if (typeof el._vcp_process === 'function') {
+        const runHeavy = shouldRunHeavyForMessage(el, renderContext);
+        const processing = el._vcp_process({ runHeavy });
+        delete el._vcp_process;
+        delete el._vcp_renderSessionId;
+        return processing;
+    }
+    delete el._vcp_renderSessionId;
+}
 
-            // 优先使用 requestIdleCallback，不支持时降级到 rAF
-            if ('requestIdleCallback' in window) {
-                requestIdleCallback(insertBatch, { timeout: 1000 });
-            } else {
-                requestAnimationFrame(insertBatch);
-            }
-        });
-        
-        // 动态调整延迟：如果批次小，减少延迟
-        if (i > 0 && batchDelay > 0) {
-            const actualDelay = batch.length < batchSize / 2 ? batchDelay / 2 : batchDelay;
-            await new Promise(resolve => setTimeout(resolve, actualDelay));
+async function renderMessageBatch(messages, scrollToBottom = false, renderSessionId = null, renderContext = {}) {
+    renderSessionId ||= getActiveRenderSessionId(renderContext.root || mainRendererReferences.chatMessagesDiv);
+    if (!isRenderSessionActive(renderSessionId)) return;
+
+    const renderRoot = renderContext.root || mainRendererReferences.chatMessagesDiv;
+    const batchHistoryAtBuild = floorProjectionEnabled
+        ? mainRendererReferences.currentChatHistoryRef.get()
+        : null;
+    const batchOwned = new Set();
+    const context = { ...renderContext, batchOwned };
+    const buildErrors = [];
+    const build = async msg => {
+        if (msg?.id !== undefined && msg?.id !== null && sessionRemovedIdsByRoot.get(renderRoot)?.has(String(msg.id))) {
+            return null;
         }
+        try { return await renderMessage(msg, true, false, renderSessionId, context); }
+        catch (error) {
+            buildErrors.push(error);
+            console.error(`Failed to render message ${msg?.id}:`, error);
+            return null;
+        }
+    };
+    try {
+        const snapshots = [];
+        if (context.prependHistory && context.warmBatch !== true) {
+            for (const msg of messages) {
+                if (!isRenderSessionActive(renderSessionId)) return;
+                snapshots.push(await build(msg));
+            }
+        } else snapshots.push(...await Promise.all(messages.map(build)));
+        if (!isRenderSessionActive(renderSessionId)) return;
+
+        if (buildErrors.length && buildErrors.length === messages.length) throw buildErrors[0];
+        const schedule = (context.prependHistory && context.warmBatch !== true)
+            ? renderTaskOwner.idle
+            : renderTaskOwner.animationFrame;
+        return await schedule(renderRoot, async () => {
+            if (!isRenderSessionActive(renderSessionId)) return;
+            const fragment = renderRoot.ownerDocument.createDocumentFragment();
+            const mounted = [];
+            const seen = new Set();
+            // Resolve each slot at commit. Until now a borrowed node remained
+            // connected and a cancelled batch could not steal a stream's DOM.
+            const removedIds = sessionRemovedIdsByRoot.get(renderRoot);
+            for (const snapshot of snapshots) {
+                if (!snapshot) continue;
+                const id = snapshot.dataset.messageId;
+                if (seen.has(id) || removedIds?.has(String(id))) continue;
+                const live = isHistoryStale(renderRoot) ? null : queryMessageItemById(renderRoot, id);
+                const el = live || (batchOwned.has(snapshot) ? snapshot : null);
+                if (!el) continue;
+                seen.add(id);
+                mounted.push(el);
+                fragment.appendChild(el);
+            }
+            context.beforeFirstMount?.();
+            let before = context.prependHistory ? renderRoot.firstChild : null;
+            while (before === renderRoot._vcpHistoryPhase?.spacer
+                || before?.classList?.contains('topic-timestamp-bubble')) before = before.nextSibling;
+            if (context.insertAfter?.parentNode === renderRoot) before = context.insertAfter.nextSibling;
+            renderRoot.insertBefore(fragment, before);
+            // 续读首批只有一屏多，按占位高度算会不够滚到原位置。
+            if (context.anchored) layoutAtRealHeight(renderRoot);
+            if (floorProjectionEnabled) {
+                const historyAtCommit = mainRendererReferences.currentChatHistoryRef.get();
+                if (historyAtCommit !== batchHistoryAtBuild) {
+                    projectFloorNumbers(renderRoot, historyAtCommit);
+                }
+            }
+            if (context.prependHistory && renderRoot._vcpHistoryPhase?.active) {
+                mainRendererReferences.uiHelper.scrollToBottom({ immediate: true });
+            }
+            for (const el of mounted) batchOwned.delete(el);
+            mainRendererReferences.messageCommands.syncNextUiEmptyStateWithMessages?.();
+            if (!context.prependHistory) await context.onFirstBatchMounted?.();
+            if (!isRenderSessionActive(renderSessionId)) return;
+            await Promise.all(mounted.map(el => processDeferredMessageElement(el, renderSessionId, context)));
+            if (scrollToBottom && isRenderSessionActive(renderSessionId)) mainRendererReferences.uiHelper.scrollToBottom();
+            return mounted;
+        }, { timeout: 1000 });
+    } finally {
+        // Includes worker failures, losing snapshots and revoked frame/idle tasks.
+        for (const el of batchOwned) cleanupMessageDomResources(el);
+        batchOwned.clear();
     }
 }
 
-/**
- * 原始的历史渲染方法（用于少量消息的情况）
- * @param {Array<Message>} history 聊天历史
- */
-async function renderHistoryLegacy(history) {
-    const fragment = document.createDocumentFragment();
-    const allMessageElements = [];
+function refreshLayoutDependentState() {
+    clearLayoutCache();
+    offscreenWindow?.invalidateLayout();
+    const chatMessagesDiv = mainRendererReferences.chatMessagesDiv;
+    if (!chatMessagesDiv) return;
 
-    // Phase 1: Create all message elements in memory without appending to DOM
-    for (const msg of history) {
-        const messageElement = await renderMessage(msg, true, false);
-        if (messageElement) {
-            allMessageElements.push(messageElement);
-        }
-    }
-
-    // Phase 2: Append all created elements at once using a DocumentFragment
-    allMessageElements.forEach(el => fragment.appendChild(el));
-    
-    return new Promise(resolve => {
-        requestAnimationFrame(() => {
-            // Step 1: Append all elements to the DOM.
-            mainRendererReferences.chatMessagesDiv.appendChild(fragment);
-
-            // Step 2: Run the deferred processing for each element now that it's attached.
-            allMessageElements.forEach(el => {
-                // 观察历史消息
-                visibilityOptimizer.observeMessage(el);
-
-                if (typeof el._vcp_process === 'function') {
-                    el._vcp_process();
-                    delete el._vcp_process; // Clean up
-                }
-            });
-
-            mainRendererReferences.uiHelper.scrollToBottom();
-            resolve();
-        });
+    chatMessagesDiv.querySelectorAll('.message-item').forEach((messageItem) => {
+        delete messageItem.dataset.vcpMeasuredHeight;
+        messageItem.style.containIntrinsicSize = 'auto 100px';
     });
+
+    void renderTaskOwner.animationFrame(chatMessagesDiv, () => {
+        if (!chatMessagesDiv.isConnected) return;
+        visibilityOptimizer.recheckVisibility();
+    }).catch(error => console.warn('[MessageRenderer] layout refresh failed:', error));
 }
 
-window.messageRenderer = {
+const renderHistory = createHistoryRenderScheduler({
+    getReferences: () => mainRendererReferences, getOffscreenWindow: () => offscreenWindow, streamManager, emoticonUrlFixer, projectForgeTopicSurface,
+    renderHtmlCacheStats, buildTurnDepthMap, layout, renderTaskOwner, sessionRemovedIdsByRoot,
+    invalidateRenderSession, isRenderSessionActive, getActiveRenderSessionId, isHistoryStale,
+    replaceStaleHistory, renderMessageBatch,
+});
+
+const messageRenderer = {
     initializeMessageRenderer,
-    setCurrentSelectedItem, // Keep for renderer.js to call
-    setCurrentTopicId,      // Keep for renderer.js to call
-    setCurrentItemAvatar,   // Renamed for clarity
     setUserAvatar,
-    setCurrentItemAvatarColor, // Renamed
     setUserAvatarColor,
     renderMessage,
     renderHistory, // Expose the new progressive batch rendering function
-    renderHistoryLegacy, // Expose the legacy rendering for compatibility
     renderMessageBatch, // Expose batch rendering utility
     startStreamingMessage,
+    discardStreamingMessage,
     appendStreamChunk,
-    finalizeStreamedMessage,
+    projectStreamTerminal,
     renderFullMessage,
+    renderFullMessageProjection,
     clearChat,
+    markHistoryStale,
+    isHistoryStale,
     removeMessageById,
     updateMessageContent, // Expose the new function
-    isMessageInitialized: (messageId) => {
+    inspectMessageContextVisibility,
+    setMessageContextItemsVisibility,
+    refreshLayoutDependentState,
+    extractSpeakableTextFromContentElement,
+    clearRenderHtmlCache,
+    disposeRendererListeners,
+    disposeRendererResources,
+    disposeRootResources,
+    createDomRenderer: (root = mainRendererReferences.chatMessagesDiv) => createChatDomRenderer({ root, renderer: messageRenderer }),
+    restoreOffscreenMessages: () => offscreenWindow?.restoreAll(),
+    // UTTU: 导出图片前恢复并锁住这几条消息的完整 DOM（离屏回收会清空正文），再补跑延后的重渲染（公式、图表）。
+    holdMessagesForCapture: async (items) => {
+        const release = offscreenWindow ? await offscreenWindow.hold(items) : () => {};
+        try {
+            await Promise.all(items.map(item => item?._vcp_activateHeavy?.()));
+        } catch (error) {
+            release();
+            throw error;
+        }
+        return release;
+    },
+    getOffscreenStats: () => offscreenWindow?.getStats() || null,
+    getRenderWorkerStats: () => renderWorkerClient?.getStats() || null,
+    getLazyToolStats: () => ({ entries: lazyToolContents.size }),
+    getMathRenderStats: () => contentProcessor.getMathRenderStats?.() || null,
+    getRenderHtmlCacheStats,
+    updateMessageUI: async (messageId, updatedMessage, root = mainRendererReferences.chatMessagesDiv) => {
+        const existingMessageDom = queryMessageItemById(root, messageId);
+        if (!existingMessageDom) return;
+        const newMessageDom = await renderMessage(
+            updatedMessage,
+            true,
+            false,
+            null,
+            { root, replaceExisting: true }
+        );
+        if (newMessageDom) {
+            cleanupMessageDomResources(existingMessageDom, messageId);
+            existingMessageDom.replaceWith(newMessageDom);
+            if (floorProjectionEnabled) {
+                applyMessageFloor(
+                    newMessageDom,
+                    messageId,
+                    computeFloorMap(mainRendererReferences.currentChatHistoryRef.get())
+                );
+            }
+            // 重新观察
+            observeRenderedMessage(newMessageDom);
+            // 运行后续处理 logic
+            if (typeof newMessageDom._vcp_process === 'function') {
+                newMessageDom._vcp_process();
+                delete newMessageDom._vcp_process;
+            }
+        }
+    },
+    isMessageInitialized: (messageId, root = mainRendererReferences.chatMessagesDiv) => {
         // Check if message exists in DOM or is being tracked by streamManager
-        const messageInDom = mainRendererReferences.chatMessagesDiv?.querySelector(`.message-item[data-message-id="${messageId}"]`);
+        const messageInDom = queryMessageItemById(root, messageId);
         if (messageInDom) return true;
 
         // Also check if streamManager is tracking this message
@@ -2021,3 +2001,5 @@ window.messageRenderer = {
     }
 };
 
+return Object.freeze(messageRenderer);
+}

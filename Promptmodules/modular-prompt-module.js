@@ -4,9 +4,9 @@
 
 class ModularPromptModule {
     constructor(options) {
-        this.agentId = options.agentId;
-        this.config = options.config;
         this.electronAPI = options.electronAPI;
+        this.agentId = null;
+        this.config = null;
         
         // 积木块数据
         this.blocks = [];
@@ -29,17 +29,41 @@ class ModularPromptModule {
         this.dropIndicator = null;
         this.draggedHiddenBlock = null; // 从小仓拖拽的积木块
         this.draggedWarehouse = null; // 拖拽的仓库
-        
-        // 加载保存的数据
-        this.loadData();
+    }
+
+    /**
+     * 更新上下文并加载数据
+     * @param {string} agentId 
+     * @param {Object} config 
+     */
+    async updateContext(agentId, config) {
+        this.contextVersion = (this.contextVersion || 0) + 1;
+        this.agentId = agentId;
+        this.config = config;
+        this.container = null;
+        this.blocksContainer = null;
+        this.warehouseContainer = null;
+        this.draggedBlock = null;
+        this.draggedIndex = null;
+        this.draggedHiddenBlock = null;
+        this.draggedWarehouse = null;
+        document.querySelectorAll('.edit-hidden-block-dialog, .block-context-menu')
+            .forEach(node => node.remove());
+        await this.loadData();
     }
 
       /**
      * [修改后] 加载保存的数据（包括私有和全局）
      */
     async loadData() {
-        // 1. 加载Agent私有数据（逻辑不变）
-        const savedData = this.config.advancedSystemPrompt;
+        const contextVersion = this.contextVersion;
+        this.blocks = [];
+        this.hiddenBlocks = { default: [] };
+        this.warehouseOrder = ['default'];
+        this.currentWarehouse = 'default';
+        this.viewMode = false;
+        // 不与已加载配置共享可变数组，编辑草稿不能污染权威配置。
+        const savedData = structuredClone(this.config.advancedSystemPrompt);
         if (savedData && typeof savedData === 'object') {
             this.blocks = savedData.blocks || [];
             this.hiddenBlocks = savedData.hiddenBlocks || { default: [] };
@@ -55,6 +79,7 @@ class ModularPromptModule {
         // 2. [新增] 加载全局仓库数据
         try {
             const response = await this.electronAPI.getGlobalWarehouse();
+            if (contextVersion !== this.contextVersion) return;
             if (response.success) {
                 this.hiddenBlocks['global'] = response.data || [];
             } else {
@@ -62,6 +87,7 @@ class ModularPromptModule {
                 this.hiddenBlocks['global'] = [];
             }
         } catch (error) {
+            if (contextVersion !== this.contextVersion) return;
             console.error('Error invoking get-global-warehouse:', error);
             this.hiddenBlocks['global'] = [];
         }
@@ -90,7 +116,7 @@ class ModularPromptModule {
     render(container) {
         this.container = container;
         container.innerHTML = '';
-        container.className = 'modular-prompt-container';
+        container.classList.add('modular-prompt-container');
 
         // 顶部工具栏
         const toolbar = this.createToolbar();
@@ -152,35 +178,43 @@ class ModularPromptModule {
         const toolbar = document.createElement('div');
         toolbar.className = 'modular-toolbar';
 
+        const btnGroup = document.createElement('div');
+        btnGroup.className = 'toolbar-btn-group';
+
         // 添加积木块按钮
         const addBtn = document.createElement('button');
-        addBtn.className = 'toolbar-btn';
-        addBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg> 添加积木块';
+        addBtn.type = 'button';
+        addBtn.className = 'toolbar-btn add-block-btn';
+        addBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>积木块</span>';
+        addBtn.title = '添加积木块';
         addBtn.onclick = () => this.addBlock('text');
-        toolbar.appendChild(addBtn);
+        btnGroup.appendChild(addBtn);
 
         // 添加换行块按钮
         const addNewlineBtn = document.createElement('button');
-        addNewlineBtn.className = 'toolbar-btn';
-        addNewlineBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 3h10M3 8h10M3 13h10" stroke="currentColor" stroke-width="2"/></svg> 添加换行';
+        addNewlineBtn.type = 'button';
+        addNewlineBtn.className = 'toolbar-btn add-newline-btn';
+        addNewlineBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h12"/></svg><span>换行</span>';
+        addNewlineBtn.title = '添加换行';
         addNewlineBtn.onclick = () => this.addBlock('newline');
-        toolbar.appendChild(addNewlineBtn);
+        btnGroup.appendChild(addNewlineBtn);
 
-        // 创建右侧控制组
-        const controlsGroup = document.createElement('div');
-        controlsGroup.className = 'toolbar-controls-group';
+        toolbar.appendChild(btnGroup);
 
         // View 模式开关
         const viewModeToggle = document.createElement('label');
-        viewModeToggle.className = 'toolbar-toggle';
+        viewModeToggle.className = `toolbar-toggle${this.viewMode ? ' active' : ''}`;
+        viewModeToggle.title = '切换预览模式';
         viewModeToggle.innerHTML = `
             <input type="checkbox" ${this.viewMode ? 'checked' : ''} id="viewModeCheckbox">
-            <span>预览模式</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>预览</span>
         `;
-        viewModeToggle.querySelector('input').onchange = (e) => this.toggleViewMode(e.target.checked);
-        controlsGroup.appendChild(viewModeToggle);
-
-        toolbar.appendChild(controlsGroup);
+        viewModeToggle.querySelector('input').onchange = (e) => {
+            viewModeToggle.classList.toggle('active', e.target.checked);
+            this.toggleViewMode(e.target.checked);
+        };
+        toolbar.appendChild(viewModeToggle);
 
         return toolbar;
     }
@@ -223,7 +257,7 @@ class ModularPromptModule {
 
         if (block.type === 'newline') {
             blockEl.classList.add('newline-block');
-            blockEl.innerHTML = '<span class="newline-label">\\n</span>';
+            blockEl.innerHTML = '<span class="newline-label">换行</span>';
         } else {
             blockEl.classList.add('text-block');
             if (block.disabled) {
@@ -241,6 +275,9 @@ class ModularPromptModule {
             // 内容编辑区
             const contentEl = document.createElement('div');
             contentEl.className = 'block-content';
+            contentEl.spellcheck = false;
+            contentEl.setAttribute('autocorrect', 'off');
+            contentEl.setAttribute('autocapitalize', 'off');
             contentEl.contentEditable = false; // 默认不可编辑
             // 如果有自定义名称，显示名称；否则显示内容
             const displayText = block.name && block.name.trim() ? block.name : currentContent;
@@ -264,7 +301,18 @@ class ModularPromptModule {
                 }
             });
             
+            const contextVersion = this.contextVersion;
+            contentEl.addEventListener('input', () => {
+                if (contextVersion !== this.contextVersion || !this.blocks.includes(block)) return;
+                if (block.variants && block.variants.length > 0) {
+                    block.variants[block.selectedVariant || 0] = contentEl.textContent;
+                } else {
+                    block.content = contentEl.textContent;
+                }
+                this.save();
+            });
             contentEl.addEventListener('blur', () => {
+                if (contextVersion !== this.contextVersion || !this.blocks.includes(block)) return;
                 // 退出编辑模式
                 contentEl.contentEditable = false;
                 // 更新当前选中的内容条目
@@ -384,6 +432,10 @@ class ModularPromptModule {
                 hidden: block.type === 'newline'
             },
             {
+                label: '复制到小仓',
+                action: () => this.copyBlockToWarehouse(index)
+            },
+            {
                 label: '移到小仓',
                 action: () => this.moveBlockToWarehouse(index)
             },
@@ -463,7 +515,7 @@ class ModularPromptModule {
         block.variants.forEach((variant, idx) => {
             dialogHTML += `
                         <div class="variant-item-edit" data-index="${idx}">
-                            <textarea class="variant-content-input" rows="3" placeholder="内容条目 ${idx + 1}">${variant}</textarea>
+                            <textarea class="variant-content-input" rows="3" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="内容条目 ${idx + 1}">${variant}</textarea>
                             ${block.variants.length > 1 ? `<button class="remove-variant-btn" data-index="${idx}">×</button>` : ''}
                         </div>`;
         });
@@ -484,6 +536,15 @@ class ModularPromptModule {
 
         const nameInput = dialog.querySelector('.block-name-input');
         const variantsList = dialog.querySelector('.variants-list');
+        if (window.VCPTextZoom) {
+            variantsList.querySelectorAll('.variant-content-input').forEach((ta, i) => {
+                window.VCPTextZoom.attach(ta, {
+                    placement: 'corner',
+                    title: `积木内容条目 ${i + 1}`,
+                    badge: () => nameInput?.value || block.name || ''
+                });
+            });
+        }
         const addVariantBtn = dialog.querySelector('.add-variant-btn');
         const saveBtn = dialog.querySelector('.dialog-btn-save');
         const cancelBtn = dialog.querySelector('.dialog-btn-cancel');
@@ -495,10 +556,20 @@ class ModularPromptModule {
             variantItem.className = 'variant-item-edit';
             variantItem.dataset.index = newIndex;
             variantItem.innerHTML = `
-                <textarea class="variant-content-input" rows="3" placeholder="内容条目 ${newIndex + 1}"></textarea>
+                <textarea class="variant-content-input" rows="3" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="内容条目 ${newIndex + 1}"></textarea>
                 <button class="remove-variant-btn" data-index="${newIndex}">×</button>
             `;
             variantsList.appendChild(variantItem);
+            if (window.VCPTextZoom) {
+                const newTa = variantItem.querySelector('.variant-content-input');
+                if (newTa) {
+                    window.VCPTextZoom.attach(newTa, {
+                        placement: 'corner',
+                        title: `积木内容条目 ${newIndex + 1}`,
+                        badge: () => nameInput?.value || block.name || ''
+                    });
+                }
+            }
             
             // 更新删除按钮显示
             updateRemoveButtons();
@@ -590,6 +661,30 @@ class ModularPromptModule {
     }
 
     /**
+     * 复制积木块到当前选中的小仓（检查重复）
+     */
+    copyBlockToWarehouse(index) {
+        const block = this.blocks[index];
+        if (!block) return;
+
+        if (!this.hiddenBlocks[this.currentWarehouse]) {
+            this.hiddenBlocks[this.currentWarehouse] = [];
+        }
+
+        const isDuplicate = this.hiddenBlocks[this.currentWarehouse].some(hiddenBlock => {
+            return this.areBlocksEqual(hiddenBlock, block);
+        });
+        if (isDuplicate) return;
+
+        const copiedBlock = structuredClone(block);
+        copiedBlock.id = this.generateId();
+        this.hiddenBlocks[this.currentWarehouse].push(copiedBlock);
+
+        this.save();
+        this.renderWarehouse();
+    }
+
+    /**
      * 移动积木块到小仓（检查重复）
      */
     moveBlockToWarehouse(index) {
@@ -649,21 +744,7 @@ class ModularPromptModule {
     renderWarehouse() {
         this.warehouseContainer.innerHTML = '';
 
-        const header = document.createElement('div');
-        header.className = 'warehouse-header';
-        header.innerHTML = '<h4>隐藏积木块小仓</h4>';
-        
-        // 添加新建仓库按钮
-        const addWarehouseBtn = document.createElement('button');
-        addWarehouseBtn.className = 'add-warehouse-btn';
-        addWarehouseBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-        addWarehouseBtn.title = '新建仓库';
-        addWarehouseBtn.onclick = () => this.createWarehouse();
-        header.appendChild(addWarehouseBtn);
-        
-        this.warehouseContainer.appendChild(header);
-
-        // 仓库选择
+        // 仓库选择与新建
         const warehouseSelector = document.createElement('div');
         warehouseSelector.className = 'warehouse-selector';
         
@@ -681,6 +762,7 @@ class ModularPromptModule {
             
             // 仓库名称按钮
             const btn = document.createElement('button');
+            btn.type = 'button';
             btn.className = 'warehouse-btn';
             // [修改] 为 global 仓库添加图标
             if (name === 'global') {
@@ -715,6 +797,16 @@ class ModularPromptModule {
             
             warehouseSelector.appendChild(warehouseItem);
         });
+
+        // 添加新建仓库圆形按钮（加号圆形图标，与仓库 pill 并列）
+        const addWarehouseBtn = document.createElement('button');
+        addWarehouseBtn.type = 'button';
+        addWarehouseBtn.className = 'add-warehouse-btn';
+        addWarehouseBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>';
+        addWarehouseBtn.title = '新建仓库';
+        addWarehouseBtn.setAttribute('aria-label', '新建仓库');
+        addWarehouseBtn.onclick = () => this.createWarehouse();
+        warehouseSelector.appendChild(addWarehouseBtn);
 
         this.warehouseContainer.appendChild(warehouseSelector);
 
@@ -861,6 +953,10 @@ class ModularPromptModule {
                 action: () => this.editHiddenBlock(block, index)
             },
             {
+                label: '复制到编辑区',
+                action: () => this.copyBlockToEditor(index)
+            },
+            {
                 label: '恢复到编辑区',
                 action: () => this.restoreBlock(index)
             },
@@ -927,7 +1023,7 @@ class ModularPromptModule {
         block.variants.forEach((variant, idx) => {
             dialogHTML += `
                         <div class="variant-item-edit" data-index="${idx}">
-                            <textarea class="variant-content-input" rows="3" placeholder="内容条目 ${idx + 1}">${variant}</textarea>
+                            <textarea class="variant-content-input" rows="3" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="内容条目 ${idx + 1}">${variant}</textarea>
                             ${block.variants.length > 1 ? `<button class="remove-variant-btn" data-index="${idx}">×</button>` : ''}
                         </div>`;
         });
@@ -951,6 +1047,15 @@ class ModularPromptModule {
         const addVariantBtn = dialog.querySelector('.add-variant-btn');
         const saveBtn = dialog.querySelector('.dialog-btn-save');
         const cancelBtn = dialog.querySelector('.dialog-btn-cancel');
+        if (window.VCPTextZoom) {
+            variantsList.querySelectorAll('.variant-content-input').forEach((ta, i) => {
+                window.VCPTextZoom.attach(ta, {
+                    placement: 'corner',
+                    title: `积木内容条目 ${i + 1}`,
+                    badge: () => nameInput?.value || block.name || ''
+                });
+            });
+        }
 
         // 添加内容条目
         addVariantBtn.onclick = () => {
@@ -959,13 +1064,23 @@ class ModularPromptModule {
             variantItem.className = 'variant-item-edit';
             variantItem.dataset.index = newIndex;
             variantItem.innerHTML = `
-                <textarea class="variant-content-input" rows="3" placeholder="内容条目 ${newIndex + 1}"></textarea>
+                <textarea class="variant-content-input" rows="3" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="内容条目 ${newIndex + 1}"></textarea>
                 <button class="remove-variant-btn" data-index="${newIndex}">×</button>
             `;
             variantsList.appendChild(variantItem);
             
             // 更新删除按钮显示
             updateRemoveButtons();
+            if (window.VCPTextZoom) {
+                const newTa = variantItem.querySelector('.variant-content-input');
+                if (newTa) {
+                    window.VCPTextZoom.attach(newTa, {
+                        placement: 'corner',
+                        title: `积木内容条目 ${newIndex + 1}`,
+                        badge: () => nameInput?.value || block.name || ''
+                    });
+                }
+            }
         };
 
         // 删除内容条目
@@ -1015,6 +1130,21 @@ class ModularPromptModule {
         dialog.querySelector('.dialog-overlay').onclick = closeDialog;
 
         nameInput.focus();
+    }
+
+    /**
+     * 复制当前小仓中的积木块到编辑区
+     */
+    copyBlockToEditor(index) {
+        const block = this.hiddenBlocks[this.currentWarehouse]?.[index];
+        if (!block) return;
+
+        const copiedBlock = structuredClone(block);
+        copiedBlock.id = this.generateId();
+        this.blocks.push(copiedBlock);
+
+        this.save();
+        this.renderBlocks();
     }
 
     /**
@@ -1187,7 +1317,7 @@ class ModularPromptModule {
 
         const previewText = document.createElement('pre');
         previewText.className = 'preview-text';
-        previewText.textContent = this.formatBlocks();
+        previewText.textContent = this.getFormattedPrompt();
         previewContainer.appendChild(previewText);
 
         this.blocksContainer.appendChild(previewContainer);
@@ -1207,7 +1337,7 @@ class ModularPromptModule {
                     // 如果有轮换文本，使用选中的版本
                     if (block.variants && block.variants.length > 0) {
                         const selectedIndex = block.selectedVariant || 0;
-                        content = block.variants[selectedIndex] || content;
+                        content = block.variants[selectedIndex] ?? content;
                     }
                     return content;
                 }
@@ -1216,39 +1346,71 @@ class ModularPromptModule {
     }
 
     /**
-     * 获取格式化后的提示词
+     * 获取格式化后的提示词内容
+     * 兼容 PromptManager 中对 `getFormattedPrompt` 的调用
+     * @returns {string}
      */
-    async getFormattedPrompt() {
+    getFormattedPrompt() {
         return this.formatBlocks();
+    }
+
+    /**
+     * 获取提示词内容
+     */
+    async getPrompt() {
+        return this.getFormattedPrompt();
+    }
+
+    /**
+     * 销毁模块，释放资源
+     */
+    destroy() {
+        // 1. 移除可能存在的全局右键菜单
+        const existingMenu = document.querySelector('.block-context-menu');
+        if (existingMenu) {
+            existingMenu.remove();
+        }
+
+        // 2. 清理 DOM 引用
+        this.container = null;
+        this.blocksContainer = null;
+        this.warehouseContainer = null;
+        this.dropIndicator = null;
+
+        // 3. 清理状态和数据引用
+        this.blocks = [];
+        this.hiddenBlocks = {};
+        this.draggedBlock = null;
+        this.draggedHiddenBlock = null;
+        this.draggedWarehouse = null;
+
+        // 4. 清理定时器（如果有）
+        if (this.pushTimer) {
+            clearInterval(this.pushTimer);
+            this.pushTimer = null;
+        }
+
+        console.debug(`[ModularPromptModule] Destroyed for agent: ${this.agentId}`);
     }
 
     /**
      * [修改后] 保存数据（分流保存私有和全局数据）
      */
     async save() {
-        // 1. [新增] 提取全局仓库数据并独立保存
-        const globalBlocksToSave = this.hiddenBlocks['global'] || [];
-        try {
-            await this.electronAPI.saveGlobalWarehouse(globalBlocksToSave);
-        } catch (error) {
-            console.error('Error saving global warehouse:', error);
-        }
+        // 仅标记草稿变更；Agent 配置由保存按钮统一提交。
+        this.container?.dispatchEvent(new CustomEvent('input', { bubbles: true }));
+        return Boolean(this.agentId);
+    }
 
-        // 2. [修改] 准备要保存到Agent配置的私有数据
-        const privateDataToSave = {
-            blocks: this.blocks,
-            hiddenBlocks: { ...this.hiddenBlocks }, // 创建一个副本进行操作
-            warehouseOrder: this.warehouseOrder,
-            viewMode: this.viewMode // 保存预览模式状态
+    getDraft() {
+        const hiddenBlocks = structuredClone(this.hiddenBlocks);
+        delete hiddenBlocks.global;
+        return {
+            blocks: structuredClone(this.blocks),
+            hiddenBlocks,
+            warehouseOrder: [...this.warehouseOrder],
+            viewMode: this.viewMode,
         };
-
-        // 3. [新增] 从私有数据副本中移除全局仓库，避免冗余存储
-        delete privateDataToSave.hiddenBlocks['global'];
-
-        // 4. 保存私有数据到Agent配置文件（逻辑不变）
-        await this.electronAPI.updateAgentConfig(this.agentId, {
-            advancedSystemPrompt: privateDataToSave
-        });
     }
     
     /**

@@ -3,15 +3,20 @@
 
 import { scopeCss } from './renderer/contentProcessor.js';
 
+import { collectToolDataRanges } from './renderer/toolResultRegions.js';
+import { replaceToolRequestBlocks, findEarliestUnclosedToolBlock } from './renderer/toolRequestScanner.js';
+import { collectMarkdownCodeDomains } from './renderer/markdownCodeDomainScanner.js';
+
 const STYLE_REGEX = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-const CODE_FENCE_REGEX = /```\w*([\s\S]*?)```/g;
 
 const searchManager = {
     // --- Properties ---
     electronAPI: null,
+    chatRepository: null,
     uiHelper: null,
     chatManager: null,
     currentSelectedItemRef: null,
+    currentTopicIdRef: null,
 
     elements: {},
     state: {
@@ -20,7 +25,7 @@ const searchManager = {
         searchResults: [],
         currentPage: 1,
         resultsPerPage: 20,
-        isFetching: false,
+        searchSeq: 0,
         currentQuery: '',
     },
 
@@ -28,12 +33,15 @@ const searchManager = {
     init(dependencies) {
         console.log('[SearchManager] Initializing...');
         this.electronAPI = dependencies.electronAPI;
+        this.chatRepository = dependencies.chatRepository || null;
+        if (!this.chatRepository) throw new Error('SearchManager requires ChatRepository');
         this.uiHelper = dependencies.uiHelper;
         this.chatManager = dependencies.modules.chatManager;
         this.currentSelectedItemRef = dependencies.refs.currentSelectedItemRef;
+        this.currentTopicIdRef = dependencies.refs.currentTopicIdRef;
 
         this.setupGlobalShortcuts();
-        
+
         // 🟢 监听模态框就绪事件
         document.addEventListener('modal-ready', (e) => {
             if (e.detail.modalId === 'globalSearchModal') {
@@ -74,7 +82,10 @@ const searchManager = {
         this.elements.closeButton.addEventListener('click', () => this.closeModal());
 
         // Perform search on Ctrl+Enter or Enter (if not multiline)
+        let confirmingCandidate = false;
         this.elements.input.addEventListener('keydown', (e) => {
+            // 输入法用回车确认候选时，随后的 keyup 不带组字标记，要在这里记下
+            confirmingCandidate = e.isComposing || e.keyCode === 229;
             if (e.key === 'Enter') {
                 if (e.ctrlKey || e.shiftKey) {
                     e.preventDefault();
@@ -87,7 +98,7 @@ const searchManager = {
         });
 
         this.elements.input.addEventListener('keyup', (e) => {
-            if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !confirmingCandidate) {
                 const query = this.elements.input.value.trim();
                 if (query && !query.includes('\n') && query !== this.state.currentQuery) {
                     this.performSearch(query);
@@ -97,17 +108,17 @@ const searchManager = {
     },
 
     async openModal() {
-        // 🟢 确保模态框已实例化
-        if (!this.elements.modal) {
-            this.uiHelper.openModal('globalSearchModal');
-            // openModal 会触发 modal-ready，进而调用 cacheDOMElements
-        }
-        
+        // 🟢 确保模态框已实例化，并始终通过 uiHelper 广播可见性事件以维护 OverlayCoordinator 租约
+        this.uiHelper?.openModal?.('globalSearchModal');
+
         if (this.elements.modal) {
             this.elements.modal.style.display = 'flex';
-            this.elements.input.focus();
+            this.elements.input?.focus();
         }
-        this.elements.input.select();
+        this.elements.input?.select();
+        if (this.elements.resultsContainer && !this.elements.resultsContainer.childElementCount) {
+            this.elements.resultsContainer.innerHTML = '<p class="search-status-message search-status-message--empty">输入关键词，查找任意助手或群组中的聊天记录。</p>';
+        }
         await this.populateAgentSelect();
     },
 
@@ -118,9 +129,25 @@ const searchManager = {
                 this.electronAPI.getAgentGroups()
             ]);
 
-            // 保留“所有”选项
+            // 保留当前选中值
             const currentValue = this.elements.agentSelect.value;
-            this.elements.agentSelect.innerHTML = '<option value="all">所有助手和群组</option>';
+            this.elements.agentSelect.innerHTML = '';
+
+            // 置顶"当前会话"选项
+            const currentItem = this.currentSelectedItemRef?.get();
+            const currentTopicId = this.currentTopicIdRef?.get();
+            if (currentItem && currentItem.id && currentTopicId) {
+                const currentSessionOption = document.createElement('option');
+                currentSessionOption.value = 'current-session';
+                currentSessionOption.textContent = `当前会话 (${currentItem.name || currentItem.id})`;
+                this.elements.agentSelect.appendChild(currentSessionOption);
+            }
+
+            // "所有助手和群组"选项
+            const allOption = document.createElement('option');
+            allOption.value = 'all';
+            allOption.textContent = '所有助手和群组';
+            this.elements.agentSelect.appendChild(allOption);
 
             if (agents && !agents.error) {
                 const agentGroup = document.createElement('optgroup');
@@ -156,14 +183,18 @@ const searchManager = {
     },
 
     closeModal() {
-        this.elements.modal.style.display = 'none';
+        // Mode changes can arrive before the lazily-created search modal has
+        // emitted modal-ready. Closing an absent surface is a valid no-op.
+        if (this.elements.modal) this.elements.modal.style.display = 'none';
+        this.uiHelper?.closeModal?.('globalSearchModal');
         this.clearScopedStyles();
+        this.state.searchSeq += 1; // 还在读取的搜索作废
 
         // 清空搜索内容和状态，确保下次打开时是干净的
         if (this.elements.input) this.elements.input.value = '';
         if (this.elements.resultsContainer) this.elements.resultsContainer.innerHTML = '';
         if (this.elements.paginationContainer) this.elements.paginationContainer.innerHTML = '';
-        
+
         this.state.currentQuery = '';
         this.state.searchResults = [];
         this.state.currentPage = 1;
@@ -200,22 +231,55 @@ const searchManager = {
         return processedContent;
     },
 
-    async performSearch(query) {
-        if (this.state.isFetching) {
-            console.log('[SearchManager] Search already in progress.');
-            return;
+    renderSearchContent(content, scopeId) {
+        // 与主消息渲染器共用协议边界：结果/原子批次优先，支持嵌套、
+        // ESCAPE 字段以及未闭合流尾。必须在提取 CSS 或写入 DOM 前隔离。
+        const ranges = [...collectToolDataRanges(content)];
+        replaceToolRequestBlocks(content, (raw, _body, start, end) => {
+            ranges.push({ start, end });
+            return raw;
+        });
+        const unclosed = findEarliestUnclosedToolBlock(content);
+        if (unclosed) ranges.push({ start: unclosed.startIndex, end: content.length });
+        ranges.push(...collectMarkdownCodeDomains(content));
+        ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+
+        // 合并相交域；载荷中的代码围栏不得把工具块重新暴露给 HTML/CSS。
+        const sealedRanges = [];
+        for (const range of ranges) {
+            const previous = sealedRanges[sealedRanges.length - 1];
+            if (previous && range.start < previous.end) {
+                previous.end = Math.max(previous.end, range.end);
+            } else {
+                sealedRanges.push({ start: range.start, end: range.end });
+            }
         }
+
+        let html = '';
+        let cursor = 0;
+        for (const range of sealedRanges) {
+            html += this.processAndInjectScopedCss(content.slice(cursor, range.start), scopeId);
+            // 不使用可被原文伪造的占位符，也不对转义后的源码做二次 HTML 解释。
+            html += `<pre class="search-code-block"><code>${this.escapeHtml(content.slice(range.start, range.end))}</code></pre>`;
+            cursor = range.end;
+        }
+        return html + this.processAndInjectScopedCss(content.slice(cursor), scopeId);
+    },
+
+    async performSearch(query) {
+        // 后一次搜索取代还在读取的前一次
+        const seq = ++this.state.searchSeq;
+        const superseded = () => seq !== this.state.searchSeq;
         if (!query || query.length < 2) {
-            this.elements.resultsContainer.innerHTML = '<p style="text-align: center; padding: 20px;">请输入至少2个字符进行搜索。</p>';
+            this.elements.resultsContainer.innerHTML = '<p class="search-status-message">请输入至少 2 个字符进行搜索。</p>';
             this.state.searchResults = [];
             this.renderSearchResults();
             return;
         }
 
-        this.state.isFetching = true;
         this.state.currentQuery = query;
         this.clearScopedStyles();
-        this.elements.resultsContainer.innerHTML = '<p style="text-align: center; padding: 20px;">正在努力搜索中...</p>';
+        this.elements.resultsContainer.innerHTML = '<p class="search-status-message">正在搜索聊天记录…</p>';
         this.elements.paginationContainer.innerHTML = '';
 
         try {
@@ -223,11 +287,12 @@ const searchManager = {
                 this.electronAPI.getAgents(),
                 this.electronAPI.getAgentGroups()
             ]);
+            if (superseded()) return;
 
             if ((!agents || agents.error) || (!groups || groups.error)) {
                 throw new Error(`Failed to fetch data. AgentError: ${agents?.error}, GroupError: ${groups?.error}`);
             }
-            
+
             this.state.allAgents = agents.reduce((acc, agent) => { acc[agent.id] = agent; return acc; }, {});
             this.state.allGroups = groups.reduce((acc, group) => { acc[group.id] = group; return acc; }, {});
 
@@ -235,41 +300,64 @@ const searchManager = {
             let allFoundMessages = [];
             const topicsToFetch = [];
 
-            const selectedFilter = this.elements.agentSelect.value; // "all", "agent:id", or "group:id"
-            const [filterType, filterId] = selectedFilter.split(':');
+            const selectedFilter = this.elements.agentSelect.value; // "all", "current-session", "agent:id", or "group:id"
 
-            const processItem = (item, type) => {
-                // 如果指定了过滤，且当前项目不匹配，则跳过
-                if (selectedFilter !== 'all') {
-                    if (type !== filterType || item.id !== filterId) {
-                        return;
-                    }
-                }
+            // 处理"当前会话"筛选
+            if (selectedFilter === 'current-session') {
+                const currentItem = this.currentSelectedItemRef?.get();
+                const currentTopicId = this.currentTopicIdRef?.get();
+                if (currentItem && currentItem.id && currentTopicId) {
+                    // 从当前 item 的 config 中找到当前 topic 的名称
+                    const itemConfig = currentItem.config || currentItem;
+                    const topics = itemConfig.topics || [];
+                    const currentTopic = topics.find(t => t.id === currentTopicId);
+                    const topicName = currentTopic ? currentTopic.name : '当前话题';
 
-                if (item.topics && item.topics.length > 0) {
-                    item.topics.forEach(topic => {
-                        topicsToFetch.push({
-                            context: {
-                                itemId: item.id,
-                                itemName: item.name,
-                                itemType: type,
-                                itemAvatar: item.avatarUrl,
-                                topicId: topic.id,
-                                topicName: topic.name
-                            }
-                        });
+                    topicsToFetch.push({
+                        context: {
+                            itemId: currentItem.id,
+                            itemName: currentItem.name,
+                            itemType: currentItem.type,
+                            itemAvatar: currentItem.avatarUrl,
+                            topicId: currentTopicId,
+                            topicName: topicName
+                        }
                     });
                 }
-            };
+            } else {
+                const [filterType, filterId] = selectedFilter.split(':');
 
-            agents.forEach(agent => processItem(agent, 'agent'));
-            groups.forEach(group => processItem(group, 'group'));
+                const processItem = (item, type) => {
+                    // 如果指定了过滤，且当前项目不匹配，则跳过
+                    if (selectedFilter !== 'all') {
+                        if (type !== filterType || item.id !== filterId) {
+                            return;
+                        }
+                    }
+
+                    if (item.topics && item.topics.length > 0) {
+                        item.topics.forEach(topic => {
+                            topicsToFetch.push({
+                                context: {
+                                    itemId: item.id,
+                                    itemName: item.name,
+                                    itemType: type,
+                                    itemAvatar: item.avatarUrl,
+                                    topicId: topic.id,
+                                    topicName: topic.name
+                                }
+                            });
+                        });
+                    }
+                };
+
+                agents.forEach(agent => processItem(agent, 'agent'));
+                groups.forEach(group => processItem(group, 'group'));
+            }
 
             const historyReadPromises = topicsToFetch.map(info => {
                 const { itemType, itemId, topicId } = info.context;
-                const promise = itemType === 'agent'
-                    ? this.electronAPI.getChatHistory(itemId, topicId)
-                    : this.electronAPI.getGroupChatHistory(itemId, topicId);
+                const promise = this.chatRepository.getHistory(itemId, itemType, topicId);
 
                 return promise.then(history => {
                     if (history && !history.error) {
@@ -286,6 +374,7 @@ const searchManager = {
             });
 
             const results = await Promise.all(historyReadPromises);
+            if (superseded()) return;
 
             results.filter(r => r !== null).forEach(result => {
                 result.history.forEach(message => {
@@ -296,7 +385,7 @@ const searchManager = {
                     // 支持多行搜索：将搜索查询和内容都标准化处理
                     const normalizedContent = content.toLowerCase().replace(/\s+/g, ' ').trim();
                     const normalizedQuery = lowerCaseQuery.replace(/\s+/g, ' ').trim();
-                    
+
                     // 如果查询包含换行符，进行精确的多行匹配
                     let isMatch = false;
                     if (lowerCaseQuery.includes('\n')) {
@@ -316,20 +405,15 @@ const searchManager = {
                 });
             });
 
-            // 如果在搜索过程中关闭了模态框，则不更新状态和渲染
-            if (this.elements.modal.style.display === 'none') {
-                return;
-            }
-
             this.state.searchResults = allFoundMessages.sort((a, b) => b.timestamp - a.timestamp);
             this.state.currentPage = 1;
             this.renderSearchResults();
 
         } catch (error) {
+            if (superseded()) return;
             console.error('[SearchManager] Error during search:', error);
-            this.elements.resultsContainer.innerHTML = `<p style="text-align: center; padding: 20px; color: var(--danger-text);">搜索时发生错误: ${error.message}</p>`;
-        } finally {
-            this.state.isFetching = false;
+            this.state.currentQuery = ''; // 失败后可以用同一个词重试
+            this.elements.resultsContainer.innerHTML = `<p class="search-status-message search-status-message--error">搜索时发生错误：${this.escapeHtml(error.message)}</p>`;
         }
     },
 
@@ -338,7 +422,7 @@ const searchManager = {
         this.elements.paginationContainer.innerHTML = '';
 
         if (this.state.searchResults.length === 0) {
-            this.elements.resultsContainer.innerHTML = '<p style="text-align: center; padding: 20px;">未找到匹配的结果。</p>';
+            this.elements.resultsContainer.innerHTML = '<p class="search-status-message search-status-message--empty">未找到匹配的结果。</p>';
             return;
         }
 
@@ -349,40 +433,17 @@ const searchManager = {
         paginatedResults.forEach(message => {
             const itemEl = document.createElement('div');
             itemEl.classList.add('search-result-item');
-            
+
             const scopeId = this.generateUniqueId();
             itemEl.id = scopeId;
-            
+
             itemEl.addEventListener('click', () => this.navigateToMessage(message));
 
             const contentText = (typeof message.content === 'object' && message.content !== null && message.content.text)
                 ? message.content.text
                 : String(message.content || '');
 
-            // ========== 🔧 修复的核心逻辑 ==========
-            let processedContent = contentText;
-            const codeBlocks = [];
-            
-            // 1️⃣ 提取代码块并用占位符替换
-            processedContent = processedContent.replace(CODE_FENCE_REGEX, (match, codeContent) => {
-                const placeholder = `__VCP_CODE_BLOCK_${codeBlocks.length}__`;
-                codeBlocks.push(codeContent); // 只保存代码内容，不保存 ``` 标记
-                return placeholder;
-            });
-            
-            // 2️⃣ 提取并注入 Scoped CSS（针对非代码块区域）
-            processedContent = this.processAndInjectScopedCss(processedContent, scopeId);
-            
-            // 3️⃣ 恢复代码块：转义后包装成 <pre><code>
-            codeBlocks.forEach((code, i) => {
-                const placeholder = `__VCP_CODE_BLOCK_${i}__`;
-                const escapedCode = this.escapeHtml(code.trim());
-                processedContent = processedContent.replace(
-                    placeholder,
-                    `<pre class="search-code-block"><code>${escapedCode}</code></pre>`
-                );
-            });
-            // ========== 修复结束 ==========
+            const processedContent = this.renderSearchContent(contentText, scopeId);
 
             const contextEl = document.createElement('div');
             contextEl.classList.add('context');
@@ -393,7 +454,7 @@ const searchManager = {
 
             // 4️⃣ 直接渲染 HTML（div 气泡会正常显示，代码块已经被安全处理）
             contentWrapperEl.innerHTML = `<span class="name">${this.escapeHtml(message.name || message.role)}: </span><span class="message-body">${processedContent}</span>`;
-            
+
             // 5️⃣ 在 DOM 层面高亮搜索词（避免破坏 HTML 结构）
             const query = this.state.currentQuery;
             if (query) {
@@ -415,9 +476,9 @@ const searchManager = {
      */
     highlightTextInElement(element, query) {
         if (!element || !query) return;
-        
+
         const lowerQuery = query.toLowerCase().replace(/\s+/g, ' ').trim();
-        
+
         // 使用 TreeWalker 遍历所有文本节点
         const walker = document.createTreeWalker(
             element,
@@ -425,23 +486,23 @@ const searchManager = {
             null,
             false
         );
-        
+
         const textNodes = [];
         let node;
         while ((node = walker.nextNode())) {
             textNodes.push(node);
         }
-        
+
         textNodes.forEach(textNode => {
             const text = textNode.textContent;
             const lowerText = text.toLowerCase();
-            
+
             if (!lowerText.includes(lowerQuery)) return;
-            
+
             const fragment = document.createDocumentFragment();
             let lastIndex = 0;
             let searchIndex = 0;
-            
+
             while ((searchIndex = lowerText.indexOf(lowerQuery, lastIndex)) !== -1) {
                 // 添加匹配前的文本
                 if (searchIndex > lastIndex) {
@@ -454,15 +515,15 @@ const searchManager = {
                 strong.className = 'search-highlight';
                 strong.textContent = text.slice(searchIndex, searchIndex + lowerQuery.length);
                 fragment.appendChild(strong);
-                
+
                 lastIndex = searchIndex + lowerQuery.length;
             }
-            
+
             // 添加剩余文本
             if (lastIndex < text.length) {
                 fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
             }
-            
+
             textNode.parentNode.replaceChild(fragment, textNode);
         });
     },
@@ -506,11 +567,11 @@ const searchManager = {
         this.closeModal();
 
         const { itemId, itemType, topicId, itemName, itemAvatar } = message.context;
-        
-        const itemConfig = (itemType === 'agent') 
-            ? this.state.allAgents[itemId] 
+
+        const itemConfig = (itemType === 'agent')
+            ? this.state.allAgents[itemId]
             : this.state.allGroups[itemId];
-            
+
         if (!itemConfig) {
             console.error(`[SearchManager] Could not find config for ${itemType} with ID ${itemId}`);
             this.uiHelper.showToastNotification('无法导航：找不到对应的项目配置。', 'error');
@@ -527,6 +588,8 @@ const searchManager = {
 
         const messageEl = document.querySelector(`.message-item[data-message-id='${message.id}']`);
         if (messageEl) {
+            // 切话题会重新打开粘底跟随；不先释放，长话题里平滑滚动途中消息增高，会被拽回底部。
+            this.uiHelper.releaseChatScrollFollow?.();
             messageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
             messageEl.classList.add('message-highlight');
             setTimeout(() => {

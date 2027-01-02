@@ -1,749 +1,944 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-ui-mode="next">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy"
-          content="default-src 'self' data:;
+    <!-- frame-src: 仅放通本机环回的 VCPDistributedServer(5974)，供 VCPWEWallpaper
+         插件以 iframe 隔离渲染 Wallpaper Engine 的 web 类型壁纸。不开放任何外网源。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' data:;
                    script-src 'self' 'unsafe-inline';
                    style-src 'self' 'unsafe-inline' https:;
                    img-src * data: file: blob:;
-                   media-src * data: file:;
+                   media-src * data: file: blob:;
                    font-src *;
-                   connect-src * ws: wss:;">
+                   frame-src 'self' vcp-chart: http://127.0.0.1:5974 http://localhost:5974;
+                   connect-src * ws: wss: data:;">
     <title>VCPChat</title>
+    <style>
+        /* Avoid painting the canonical shell with uninitialized theme variables. */
+        body[data-theme-pending="true"] { visibility: hidden; }
+        .startup-initialization-status {
+            position: fixed;
+            top: 8px;
+            left: 50%;
+            z-index: 10000;
+            max-width: min(90vw, 720px);
+            padding: 6px 10px;
+            transform: translateX(-50%);
+            border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+            border-radius: 6px;
+            background: Canvas;
+            color: CanvasText;
+            font: 12px/1.4 system-ui, sans-serif;
+            pointer-events: none;
+        }
+    </style>
+    <link rel="stylesheet" href="vendor/fontawesome-v6/fontawesome-v6.css">
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="styles/compact-sidebar.css">
+    <link rel="stylesheet" href="styles/ui-system/turn-navigator.css">
+    <link rel="stylesheet" href="styles/ui-system/chat-back-to-bottom.css">
+    <link rel="stylesheet" href="styles/ui-system/chat-composer-inset.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-shell.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-tab-bar.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-side-chat.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-tab-overview.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-launcher.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-tab-overlays.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-code-viewer.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-browser.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-terminal.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-tabs.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-plan.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-tool-output.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-model-trajectory.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-appearance.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-git-extras.css">
+    <link rel="stylesheet" href="styles/ui-system/status-panel.css">
+    <link rel="stylesheet" href="styles/ui-system/message-file-changes.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-side-chat-extras.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-branch-rail.css">
+    <link rel="stylesheet" href="styles/ui-system/side-pane-motion.css">
+    <link rel="stylesheet" href="styles/ui-system/notification-center-status.css">
+    <link rel="stylesheet" href="styles/ui-system/notification-center-list.css">
+    <link rel="stylesheet" href="styles/ui-system/notification-center-cards.css">
+    <link rel="stylesheet" href="styles/ui-system/notification-center-dock.css">
+    <link rel="stylesheet" href="Mijiamodules/mijia.css">
+    <link rel="stylesheet" href="Newsmodules/news.css">
+    <script src="modules/ui-system/lifecycle-scope.js"></script>
+    <script src="modules/ui-system/performance-recorder.js"></script>
+    <script src="modules/ui-system/task-handle.js"></script>
+    <script src="modules/ui-system/contribution-registry.js"></script>
+    <script src="modules/ui-system/state-channel.js"></script>
+    <script src="modules/ui-system/theme-runtime.js"></script>
+    <script src="modules/ui-system/appearance-profile-runtime.js"></script>
+    <script src="modules/ui-system/material-runtime.js"></script>
+    <script src="modules/ui-system/settlement.js"></script>
+    <script src="modules/services/windowStateService.js"></script>
+    <script src="modules/shared/defaultAvatar.js"></script>
+    <script src="modules/ui-system/settings/group-slots.js"></script>
+    <script src="modules/ui-system/surface-controller.js"></script>
+    <script src="modules/ui-system/lifecycle-inspector.js"></script>
+    <script src="modules/ui-system/appearance-engine.js"></script>
     <link rel="stylesheet" href="Flowlockmodules/flowlock.css">
     <link rel="stylesheet" href="Promptmodules/prompt-modules.css">
+    <link rel="stylesheet" href="Tavernmodules/tavern.css">
+    <link rel="stylesheet" href="styles/components/text-zoom-modal.css">
+    <link rel="stylesheet" href="styles/components/topic-marker-modal.css">
     <link rel="stylesheet" href="vendor/katex.min.css" crossorigin="anonymous">
     <script defer src="vendor/katex.min.js" crossorigin="anonymous"></script>
     <script defer src="vendor/auto-render.min.js" crossorigin="anonymous"></script>
     <script src="vendor/marked.min.js"></script> <!-- 添加 marked.js -->
     <script src="vendor/highlight.min.js"></script>
+    <script src="modules/renderer/hljsMarkdownLanguage.js"></script>
     <script src="vendor/anime.min.js"></script>
-    <script src="vendor/mermaid.min.js"></script>
+    <script src="vendor/pele.global.js"></script>
     <script src="vendor/three.min.js"></script> <!-- 全局引入 three.js -->
+    <script src="vendor/pixi.min.js"></script> <!-- 全局引入 Pixi.js，供消息动画岛与音乐舞台复用 -->
+    <script src="vendor/pixi-unsafe-eval.min.js"></script> <!-- Pixi 官方 CSP polyfill：以无 eval 实现替换动态编译路径 -->
     <script src="vendor/morphdom.min.js"></script>
+    <link rel="stylesheet" href="styles/ui-system/status-tokens.css">
 </head>
-<body>
-    <div class="seam-fixer" id="title-bar-seam-fixer"></div>
-    <div class="title-bar">
-        <div class="title-bar-text"><img src="assets/icon.png" alt="Logo" class="title-bar-logo"> VCPChat</div>
-        <div class="title-bar-controls">
-            <button id="themes-btn" class="title-bar-button" title="主题商店" onclick="window.electronAPI.openThemesWindow()">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" style="width: 12px; height: 12px;">
-                    <path d="M15.825.12a.5.5 0 0 1 .132.584c-1.53 3.43-4.743 8.17-7.095 10.64a6.067 6.067 0 0 1-2.373 1.534c-.018.227-.06.538-.16.868-.201.659-.667 1.479-1.708 1.74a8.118 8.118 0 0 1-3.078.132 3.659 3.659 0 0 1-.562-.135 1.382 1.382 0 0 1-.466-.247.714.714 0 0 1-.204-.288.622.622 0 0 1 .004-.443c.095-.245.316-.38.461-.452.394-.197.625-.453.867-.826.095-.144.184-.297.287-.472l.117-.198c.151-.255.326-.5.527-.734.206-.236.438-.46.693-.659.26-.2.548-.37.848-.487.306-.12.624-.19.958-.21a3.36 3.36 0 0 1 .82.025c.28.04.554.12.81.24.26.12.5.28.7.49.2.21.36.46.48.74.12.28.2.6.22.94.02.34-.02.69-.1.99-.08.3-.2.59-.35.86-.15.27-.35.52-.58.75-.23.23-.5.43-.78.58-.28.15-.59.26-.92.32-.33.06-.67.06-1.01-.02a4.007 4.007 0 0 1-1.12-.328.5.5 0 0 1-.28-.88c.24-.17.54-.38.87-.58.33-.19.68-.42 1.05-.68.37-.26.76-.55 1.18-.86.42-.3.87-.62 1.34-.94.47-.32.96-.64 1.48-.96.52-.32 1.05-.63 1.6-.92.55-.29 1.1-.56 1.65-.8.55-.24 1.1-.47 1.6-.68.5-.2.95-.38 1.36-.51a.5.5 0 0 1 .585.132z"/>
-                </svg>
+
+<body data-theme-pending="true" data-vcp-theme="light">
+    <div id="startupInitializationStatus" class="startup-initialization-status" role="status" aria-live="polite" hidden></div>
+    <div class="next-ui-navigation-material" aria-hidden="true"></div>
+    <header id="nextUiTopbar" class="next-ui-topbar vcp-ui-scope" data-density="comfortable" aria-label="主导航">
+        <nav class="next-ui-tab-strip" aria-label="页面标签">
+            <div class="next-ui-brand-tab-group">
+                <button id="toggleSidebarModeBtn" class="next-ui-icon-button next-ui-sidebar-mode-button" type="button"
+                    title="点击：切换头像窄栏｜长按：隐藏或显示左侧栏" aria-label="切换侧栏显示模式"
+                    aria-pressed="false">
+                    <span class="next-ui-sidebar-brand" aria-hidden="true">
+                        <img src="assets/icon.png" alt="" width="22" height="22">
+                    </span>
+                    <svg class="lucide lucide-panel-left next-ui-sidebar-control-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+                        <path d="M9 3v18"></path>
+                    </svg>
+                </button>
+                <button id="nextUiHomeTab" class="next-ui-tab active" type="button" role="tab" aria-controls="nextUiMainPanel" aria-selected="true" tabindex="0">
+                    <span>VCPChat</span>
+                </button>
+            </div>
+            <div id="nextUiDynamicTabs" class="next-ui-dynamic-tabs" role="tablist" aria-label="已打开应用"></div>
+            <button id="nextUiAddTabBtn" class="next-ui-add-tab" type="button" title="打开应用" aria-label="打开应用"
+                aria-expanded="false" aria-controls="nextUiLaunchpad">
+                <span class="vcp-ui-icon" aria-hidden="true">add</span>
             </button>
-            <button id="minimize-to-tray-btn" class="title-bar-button" title="最小化到托盘">
-                <svg viewBox="0 0 10 10">
-                    <polygon points="5,8 0,2 10,2"></polygon>
-                </svg>
+        </nav>
+        <div class="next-ui-topbar-actions">
+            <div id="nextUiWeather" class="next-ui-weather" role="group" hidden>
+                <button type="button" class="next-ui-weather-chip" aria-expanded="false" aria-controls="nextUiWeatherDetail">
+                    <span class="vcp-ui-icon" aria-hidden="true">cloud</span>
+                    <span data-weather-temperature></span>
+                </button>
+                <div id="nextUiWeatherForecast" class="next-ui-weather-forecast" role="tooltip" hidden></div>
+                <div id="nextUiWeatherDetail" class="next-ui-weather-forecast next-weather-detail" role="region" aria-label="详细天气预报" hidden></div>
+            </div>
+            <div class="next-ui-presentation-switcher">
+                <button id="nextUiPresentationBtn" class="next-ui-icon-button" type="button"
+                    aria-label="聊天显示模式；悬停可快速切换，点击打开主题样式编辑器"
+                    aria-haspopup="true" aria-controls="nextUiChatPresentationSwitcher" aria-expanded="false">
+                    <span class="vcp-ui-icon" aria-hidden="true">view_agenda</span>
+                </button>
+                <div id="nextUiChatPresentationSwitcher"
+                    class="chat-presentation-quick-switcher next-ui-chat-presentation-switcher"
+                    role="radiogroup" aria-label="聊天显示模式">
+                    <button type="button" class="chat-presentation-quick-option"
+                        data-presentation-mode="bubble" role="radio" aria-checked="false">气泡</button>
+                    <button type="button" class="chat-presentation-quick-option"
+                        data-presentation-mode="panel" role="radio" aria-checked="false">统一</button>
+                    <button type="button" class="chat-presentation-quick-option"
+                        data-presentation-mode="immersive" role="radio" aria-checked="false">刊物</button>
+                    <button type="button" class="chat-presentation-quick-option"
+                        data-presentation-mode="messenger" role="radio" aria-checked="false">对话</button>
+                </div>
+            </div>
+            <button id="nextUiThemeStoreBtn" class="next-ui-icon-button" type="button" title="选择主题" aria-label="选择主题">
+                <span class="vcp-ui-icon" aria-hidden="true">palette</span>
             </button>
-            <button id="minimize-btn" class="title-bar-button" title="最小化">
-                <svg x="0px" y="0px" viewBox="0 0 10.2 1"><rect x="0" y="0" width="10.2" height="1"></rect></svg>
+            <button id="nextUiThemeBtn" class="next-ui-icon-button" type="button" title="切换明暗主题" aria-label="切换明暗主题">
+                <span class="vcp-ui-icon" aria-hidden="true">light_mode</span>
             </button>
-            <button id="maximize-btn" class="title-bar-button" title="最大化">
-                <svg viewBox="0 0 10 10"><path d="M0,0v10h10V0H0z M9,9H1V1h8V9z"></path></svg>
+            <button id="nextUiSettingsBtn" class="next-ui-icon-button next-ui-relocated-action" type="button" title="全局设置" aria-label="全局设置">
+                <span class="vcp-ui-icon vcp-settings-icon" aria-hidden="true">settings</span>
             </button>
-            <button id="restore-btn" class="title-bar-button" title="还原" style="display: none;">
-                <svg viewBox="0 0 10.2 10.1"><path d="M2.1,0v2H0v8.1h8.2v-2h2V0H2.1z M7.2,9.2H1.1V3h6.1V9.2z M9.2,7.1h-1V2H3.1V1h6.1V7.1z"></path></svg>
+            <button id="nextUiMinimizeToTrayBtn" class="next-ui-icon-button next-ui-window-button" type="button" title="最小化到系统托盘" aria-label="最小化到系统托盘">
+                <span class="vcp-ui-icon" aria-hidden="true">keyboard_arrow_down</span>
             </button>
-            <button id="close-btn" class="title-bar-button close-button" title="关闭">
-                <svg viewBox="0 0 10 10"><polygon points="10,1.01 8.99,0 5,3.99 1.01,0 0,1.01 3.99,5 0,8.99 1.01,10 5,6.01 8.99,10 10,8.99 6.01,5"></polygon></svg>
+            <button id="nextUiMinimizeBtn" class="next-ui-icon-button next-ui-window-button" type="button" title="最小化" aria-label="最小化">
+                <span class="vcp-ui-icon" aria-hidden="true">remove</span>
+            </button>
+            <button id="nextUiMaximizeBtn" class="next-ui-icon-button next-ui-window-button" type="button" title="最大化窗口" aria-label="最大化窗口" aria-pressed="false">
+                <span class="vcp-ui-icon" aria-hidden="true">crop_square</span>
+            </button>
+            <button id="nextUiCloseBtn" class="next-ui-icon-button next-ui-window-button next-ui-close-button" type="button" title="关闭" aria-label="关闭">
+                <span class="vcp-ui-icon" aria-hidden="true">close</span>
             </button>
         </div>
-    </div>
+    </header>
+    <section id="nextUiLaunchpad" class="next-ui-launchpad vcp-ui-scope" data-density="comfortable" role="region" aria-label="应用启动台" aria-hidden="true">
+        <div class="next-ui-launchpad-inner">
+            <div class="next-ui-empty-brand next-ui-launchpad-brand" role="img" aria-label="VCPChat">
+                <svg class="next-ui-empty-brand-svg" viewBox="0 0 900 190" aria-hidden="true">
+                    <defs>
+                        <linearGradient id="nextUiLaunchpadStaticStroke" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="var(--next-empty-flow-primary)"></stop>
+                            <stop offset="50%" stop-color="var(--next-empty-flow-primary)"></stop>
+                            <stop offset="50%" stop-color="var(--next-empty-flow-secondary)"></stop>
+                            <stop offset="100%" stop-color="var(--next-empty-flow-secondary)"></stop>
+                        </linearGradient>
+                        <filter id="nextUiLaunchpadLogoGlow" x="-20%" y="-40%" width="140%" height="180%">
+                            <feGaussianBlur stdDeviation="4" result="blur"></feGaussianBlur>
+                            <feComposite in="SourceGraphic" in2="blur" operator="over"></feComposite>
+                        </filter>
+                    </defs>
+                    <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle"
+                        class="next-ui-empty-brand-text next-ui-empty-brand-base">VCPCHAT</text>
+                    <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle"
+                        class="next-ui-empty-brand-text next-ui-empty-brand-flow next-ui-empty-brand-cyan"
+                        filter="url(#nextUiLaunchpadLogoGlow)">VCPCHAT</text>
+                    <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle"
+                        class="next-ui-empty-brand-text next-ui-empty-brand-flow next-ui-empty-brand-pink"
+                        filter="url(#nextUiLaunchpadLogoGlow)">VCPCHAT</text>
+                </svg>
+            </div>
+            <nav class="next-ui-nova-panel" aria-label="VCP 源码导航">
+                <div class="next-ui-nova-panel-label">
+                    <span class="vcp-ui-icon" aria-hidden="true">chat_bubble</span>
+                    <span>ASK NOVA ABOUT VCP</span>
+                </div>
+                <div class="next-ui-nova-panel-actions">
+                    <button class="next-ui-nova-link next-ui-nova-link-frontend" type="button"
+                        data-ask-nova-target="frontend" aria-label="向 Nova 询问 VCPChat 源码">
+                        FRONTEND
+                    </button>
+                    <button class="next-ui-nova-link next-ui-nova-link-backend" type="button"
+                        data-ask-nova-target="backend" aria-label="向 Nova 询问 VCPToolBox 源码">
+                        BACKEND
+                    </button>
+                    <button class="next-ui-nova-link next-ui-nova-link-fullstack" type="button"
+                        data-ask-nova-target="fullstack" aria-label="向 Nova 询问 VCP 全栈源码">
+                        FULLSTACK
+                    </button>
+                </div>
+            </nav>
+            <div id="nextUiAppGrid" class="next-ui-app-grid"></div>
+            <p class="next-ui-launchpad-epigraph">
+                <span>VCPChat · 原生分布式引擎终端</span>
+                <span>语义级打穿 AI、UI/UX、APP 与人类想象力的边界</span>
+            </p>
+        </div>
+    </section>
     <div class="container">
-        <aside class="sidebar active">
-            <div class="sidebar-tabs">
-                <button class="sidebar-tab-button active" data-tab="agents">助手</button>
-                <button class="sidebar-tab-button" data-tab="topics">话题</button>
-                <button class="sidebar-tab-button" data-tab="settings">设置</button>
+        <aside class="sidebar active vcp-ui-scope">
+            <div class="sidebar-compact-navigation" aria-label="窄侧栏导航">
+                <button type="button" class="sidebar-compact-trigger" aria-label="展开侧栏导航"
+                    aria-expanded="false" title="侧栏导航">
+                    <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 22px" aria-hidden="true">menu</span>
+                </button>
+                <div class="sidebar-compact-menu" role="menu">
+                    <button type="button" class="sidebar-compact-menu-item active" data-compact-action="agents"
+                        role="menuitem">
+                        <span class="sidebar-compact-menu-icon" aria-hidden="true">
+                            <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 18px" aria-hidden="true">users</span>
+                        </span>
+                        <span>助手</span>
+                    </button>
+                    <button type="button" class="sidebar-compact-menu-item" data-compact-action="topics"
+                        role="menuitem">
+                        <span class="sidebar-compact-menu-icon" aria-hidden="true">
+                            <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 18px" aria-hidden="true">message-square</span>
+                        </span>
+                        <span>话题</span>
+                    </button>
+                    <button type="button" class="sidebar-compact-menu-item" data-compact-action="settings"
+                        role="menuitem">
+                        <span class="sidebar-compact-menu-icon" aria-hidden="true">
+                            <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 18px" aria-hidden="true">settings</span>
+                        </span>
+                        <span>设置</span>
+                    </button>
+                </div>
             </div>
-            <div class="sidebar-tab-content active" id="tabContentAgents">
+            <div class="sidebar-tabs" role="tablist" aria-label="Sidebar sections">
+                <button class="sidebar-tab-button active" type="button" data-tab="agents">助手</button>
+                <button class="sidebar-tab-button" type="button" data-tab="topics">话题</button>
+                <button class="sidebar-tab-button" type="button" data-tab="settings">设置</button>
+            </div>
+            <div class="sidebar-tab-content active" id="tabContentAgents" role="tabpanel" aria-hidden="false">
                 <div class="agents-header">
-                    <h2>VCP Agents</h2>
-                    <div class="topic-search-container">
-                        <input type="text" id="agentSearchInput" placeholder="搜索助手或群..." class="topic-search-input">
+                    <div class="next-ui-agent-tools">
+                        <button id="nextUiCreateItemBtn" class="next-ui-create-item-trigger" type="button">
+                            <span class="vcp-ui-icon" aria-hidden="true">plus</span>
+                            <span>创建助手或群组</span>
+                        </button>
+                        <button id="nextUiAgentSearchTrigger" class="next-ui-agent-search-trigger" type="button"
+                            title="搜索助手或群" aria-label="搜索助手或群" aria-controls="agentSearchInput"
+                            aria-expanded="false">
+                            <span class="vcp-ui-icon" aria-hidden="true">search</span>
+                        </button>
                     </div>
-                </div>
-                <ul class="agent-list" id="agentList">
-                    <!-- 示例:
-                    <li class="active" data-agent-id="xiaoke">
-                        <img src="path/to/xiaoke_avatar.png" alt="小克头像" class="avatar">
-                        <span class="agent-name">猫娘小克</span>
-                    </li>
-                    -->
-                </ul>
-                <div class="sidebar-actions">
-                    <button id="createNewAgentBtn" class="sidebar-button create-agent-btn small-button">创建Agent</button>
-                    <button id="createNewGroupBtn" class="sidebar-button create-group-btn small-button">创建 Group</button>
-                </div>
-            </div>
-            <div class="sidebar-tab-content" id="tabContentTopics">
-                <!-- 话题内容区 -->
-                <div class="topics-header-container">
-                    <h2>话题</h2>
-                    <div class="topic-search-container">
-                        <input type="text" id="topicSearchInput" placeholder="搜索话题..." class="topic-search-input">
-                        <!-- Search button removed -->
-                    </div>
-                </div>
-                <ul class="topic-list" id="topicList">
-                    <!-- 话题列表将在这里动态加载 -->
-                </ul>
-            </div>
-            <div class="sidebar-tab-content" id="tabContentSettings">
-                <!-- 设置内容区 -->
-                <div class="settings-header-bar">
-                    <h2>设置</h2>
-                    <button id="globalSettingsBtn" class="sidebar-button global-settings-btn">全局设置</button>
-                </div>
-                
-                <div id="agentSettingsContainer" style="display: none;"> <!-- Initially hidden -->
-                    <h3 id="agentSettingsContainerTitle">助手设置: <span id="selectedAgentNameForSettings"></span></h3>
-                    <form id="agentSettingsForm">
-                        <input type="hidden" id="editingAgentId" name="agentId">
-                        <!-- Agent名称和头像容器 -->
-                        <div class="agent-identity-container">
-                            <div class="agent-identity-main">
-                                <div class="agent-avatar-wrapper">
-                                    <img id="agentAvatarPreview" src="assets/default_avatar.png" alt="头像预览" class="agent-avatar-display" style="display: block;">
-                                    <label for="agentAvatarInput" class="avatar-upload-overlay">
-                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
-                                            <circle cx="12" cy="13" r="4"></circle>
-                                        </svg>
-                                    </label>
-                                    <input type="file" id="agentAvatarInput" name="avatar" accept="image/png, image/jpeg, image/gif" style="display: none;">
-                                </div>
-                                <div class="agent-name-wrapper">
-                                    <label for="agentNameInput">Agent 名称</label>
-                                    <input type="text" id="agentNameInput" name="name" required>
-                                </div>
-                            </div>
-                            
-                            <!-- 自定义样式设置 - 可折叠 -->
-                            <div class="agent-style-collapsible-container collapsed">
-                                <div class="style-collapse-header" id="styleCollapseHeader">
-                                    <span class="style-collapse-icon">▶</span>
-                                    <span class="style-collapse-title">自定义样式设置</span>
-                                </div>
-                                <div class="agent-style-controls">
-                                    <!-- 禁用自定义颜色开关 -->
-                                    <div class="style-control-item full-width">
-                                        <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                                            <label for="disableCustomColors" style="margin-bottom: 0;">助手页面中使用主题默认颜色</label>
-                                            <label class="switch" style="margin-bottom: 0;">
-                                                <input type="checkbox" id="disableCustomColors" name="disableCustomColors">
-                                                <span class="slider round"></span>
-                                            </label>
-                                        </div>
-                                    </div>
-                                    
-                                    <!-- 会话中使用主题颜色开关 -->
-                                    <div class="style-control-item full-width">
-                                        <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                                            <label for="useThemeColorsInChat" style="margin-bottom: 0;">会话界面中使用主题默认颜色</label>
-                                            <label class="switch" style="margin-bottom: 0;">
-                                                <input type="checkbox" id="useThemeColorsInChat" name="useThemeColorsInChat">
-                                                <span class="slider round"></span>
-                                            </label>
-                                        </div>
-                                    </div>
-                                    
-                                    <div class="style-control-item">
-                                        <label for="agentAvatarBorderColor">头像外框颜色:</label>
-                                        <div class="color-input-group">
-                                            <input type="color" id="agentAvatarBorderColor" name="avatarBorderColor" value="#3d5a80">
-                                            <input type="text" id="agentAvatarBorderColorText" placeholder="#3d5a80" maxlength="7">
-                                        </div>
-                                    </div>
-                                    <div class="style-control-item">
-                                        <label for="agentNameTextColor">名称文字颜色:</label>
-                                        <div class="color-input-group">
-                                            <input type="color" id="agentNameTextColor" name="nameTextColor" value="#ffffff">
-                                            <input type="text" id="agentNameTextColorText" placeholder="#ffffff" maxlength="7">
-                                        </div>
-                                    </div>
-                                    
-                                    <!-- 重置颜色按钮 -->
-                                    <div class="style-control-item full-width">
-                                        <button type="button" id="resetAvatarColorsBtn" class="reset-colors-btn">
-                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-                                                <path d="M21 3v5h-5"></path>
-                                                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-                                                <path d="M3 21v-5h5"></path>
-                                            </svg>
-                                            重置为头像默认颜色
-                                        </button>
-                                    </div>
-                                    
-                                    <div class="style-control-item full-width">
-                                        <label for="agentCustomCss">列表项自定义CSS:</label>
-                                        <textarea id="agentCustomCss" name="customCss" placeholder="例如: border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.2);" rows="3"></textarea>
-                                        <small style="color: var(--text-secondary); font-size: 0.85em;">提示：此CSS将应用于【助手】页面的Agent列表项容器</small>
-                                    </div>
-                                    
-                                    <div class="style-control-item full-width">
-                                        <label for="agentCardCss">名片样式CSS:</label>
-                                        <textarea id="agentCardCss" name="cardCss" placeholder="例如: border-radius: 15px; background: linear-gradient(135deg, rgba(138, 43, 226, 0.1), rgba(75, 0, 130, 0.05));" rows="3"></textarea>
-                                        <small style="color: var(--text-secondary); font-size: 0.85em;">提示：此CSS将应用于【设置】页面中Agent的名片区域（头像和名称）</small>
-                                    </div>
-                                    
-                                    <div class="style-control-item full-width">
-                                        <label for="agentChatCss">会话样式CSS:</label>
-                                        <textarea id="agentChatCss" name="chatCss" placeholder="例如: .message-avatar { filter: drop-shadow(0 0 10px rgba(100,150,255,0.8)); } .sender-name { text-shadow: 0 0 8px currentColor; }" rows="4"></textarea>
-                                        <small style="color: var(--text-secondary); font-size: 0.85em;">提示：此CSS将应用于【聊天会话】中Agent的头像和名称。可使用 .message-avatar 控制头像，.sender-name 控制名称</small>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <div>
-                            <label for="systemPromptContainer">系统提示词（三个模块独立，编辑后注意保存以生效):</label>
-                            <div id="systemPromptContainer" class="system-prompt-container">
-                                <!-- Promptmodules will be initialized here -->
-                            </div>
-                        </div>
-                        <div>
-                            <label for="agentModel">模型名称:</label>
-                            <div class="model-input-container">
-                                <input type="text" id="agentModel" name="model" placeholder="例如 gemini-2.5-flash-preview-05-20">
-                                <button type="button" id="openModelSelectBtn" class="small-button" title="选择模型">
-                                    <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="16" height="16">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9"></path>
-                                    </svg>
-                                </button>
-                            </div>
-                        </div>
-                        <!-- 参数设置可折叠容器 -->
-                        <div class="agent-params-collapsible-container">
-                            <div class="params-header" id="paramsToggleHeader">
-                                <span class="params-title">模型参数配置</span>
-                                <div class="params-summary" id="paramsSummary"></div>
-                                <button type="button" class="params-toggle-btn" id="paramsToggleBtn" aria-label="展开/折叠参数">
-                                    <svg class="toggle-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <polyline points="6 9 12 15 18 9"></polyline>
-                                    </svg>
-                                </button>
-                            </div>
-                            <div class="params-content" id="paramsContent">
-                                <div>
-                                    <label for="agentTemperature">Temperature (0-1):</label>
-                                    <input type="number" id="agentTemperature" name="temperature" min="0" max="1" step="0.1">
-                                </div>
-                                <div>
-                                    <label for="agentContextTokenLimit">上下文Token上限:</label>
-                                    <input type="number" id="agentContextTokenLimit" name="contextTokenLimit" min="0" step="100">
-                                </div>
-                                <div>
-                                    <label for="agentMaxOutputTokens">最大输出Token上限:</label>
-                                    <input type="number" id="agentMaxOutputTokens" name="maxOutputTokens" min="0" step="50">
-                                </div>
-                                <div>
-                                    <label for="agentTopP">Top P (0-1):</label>
-                                    <input type="number" id="agentTopP" name="top_p" min="0" max="0.95" step="0.05">
-                                </div>
-                                <div>
-                                    <label for="agentTopK">Top K (0-64):</label>
-                                    <input type="number" id="agentTopK" name="top_k" min="0" max="64" step="1">
-                                </div>
-                                <div class="form-group-inline">
-                                    <label>输出模式:</label>
-                                    <label for="agentStreamOutputTrue" style="margin-left: 10px;">
-                                        <input type="radio" id="agentStreamOutputTrue" name="streamOutput" value="true" checked> 流式
-                                    </label>
-                                    <label for="agentStreamOutputFalse" style="margin-left: 15px;">
-                                        <input type="radio" id="agentStreamOutputFalse" name="streamOutput" value="false"> 非流式
-                                    </label>
-                                </div>
-                            </div>
-                        </div>
-
-                        <hr class="form-divider">
-                        
-                        <!-- 语音设置可折叠容器 -->
-                        <div class="agent-params-collapsible-container">
-                            <div class="params-header" id="ttsToggleHeader">
-                                <span class="params-title">语音设置 (Sovits TTS)</span>
-                                <div class="params-summary" id="ttsSummary"></div>
-                                <button type="button" class="params-toggle-btn" id="ttsToggleBtn" aria-label="展开/折叠语音设置">
-                                    <svg class="toggle-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <polyline points="6 9 12 15 18 9"></polyline>
-                                    </svg>
-                                </button>
-                            </div>
-                            <div class="params-content" id="ttsContent">
-                                <div>
-                                    <label for="agentTtsVoicePrimary">主语言模型:</label>
-                                    <div class="model-input-container">
-                                        <select id="agentTtsVoicePrimary" name="ttsVoicePrimary">
-                                            <option value="">不使用语音</option>
-                                        </select>
-                                        <button type="button" id="refreshTtsModelsBtn" class="small-button" title="刷新模型列表">
-                                            <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="16" height="16">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 11.667 0l3.181-3.183m-4.991-2.691v-2.985h-4.992v2.985h4.992Zm-4.993 0v4.992h4.992v-4.992h-4.992Z"></path>
-                                            </svg>
-                                        </button>
-                                    </div>
-                                </div>
-                                <div>
-                                    <label for="agentTtsRegexPrimary">主语言正则 (留空则匹配全部):</label>
-                                    <input type="text" id="agentTtsRegexPrimary" name="ttsRegexPrimary" placeholder="例如 [^\[\]]+">
-                                </div>
-
-                                <hr class="form-divider-dashed">
-
-                                <div>
-                                    <label for="agentTtsVoiceSecondary">副语言模型:</label>
-                                    <div class="model-input-container">
-                                        <select id="agentTtsVoiceSecondary" name="ttsVoiceSecondary">
-                                            <option value="">不使用</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div>
-                                    <label for="agentTtsRegexSecondary">副语言正则:</label>
-                                    <input type="text" id="agentTtsRegexSecondary" name="ttsRegexSecondary" placeholder="例如 \[(.*?)\]">
-                                </div>
-
-                                <hr class="form-divider-dashed">
-
-                                <div>
-                                    <label for="agentTtsSpeed">语速:</label>
-                                    <div class="slider-container">
-                                        <input type="range" id="agentTtsSpeed" name="ttsSpeed" min="0.5" max="2.0" step="0.1" value="1.0">
-                                        <span id="ttsSpeedValue">1.0</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="form-actions">
-                            <button type="submit">保存Agent设置</button>
-                            <div class="delete-button-container">
-                                <button type="button" id="deleteAgentBtn" class="danger-button">删除此Agent</button>
-                            </div>
-                        </div>
-                    </form>
-                </div>
-                <p id="selectAgentPromptForSettings" style="display: block;">请先在“助手”标签页选择一个Agent以查看或修改其设置。</p>
-            </div>
-        </aside>
-        <div class="resizer" id="resizerLeft"></div>
-        <main class="main-content">
-            <header class="chat-header">
-                <h3 id="currentChatAgentName">选择一个Agent开始聊天</h3>
-                <div class="chat-actions">
-                    <button id="toggleAssistantBtn" class="header-button" title="左键划词助手/右键折叠侧栏">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="18" height="18" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 11.667 0l3.181-3.183m-4.991-2.691v-2.985h-4.992v2.985h4.992Zm-4.993 0v4.992h4.992v-4.992h-4.992Z"></path>
-                        </svg>
-                    </button>
-                    <button id="toggleNotificationsBtn" class="header-button" title="左键启动通知/右键监控面板">
-                        <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18">
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 0 0 5.454-1.31A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6 9v.75a8.967 8.967 0 0 1-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 0 1-5.714 0m5.714 0a3 3 0 1 1-5.714 0"></path>
-                        </svg>
-                    </button>
-                    <button id="themeToggleBtn" class="header-button" title="深色/浅色模式">
-                        <svg id="sun-icon" class="theme-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 18.75V21m-4.773-4.227-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z"></path>
-                        </svg>
-                        <svg id="moon-icon" class="theme-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                            <path d="M21.752 15.002A9.72 9.72 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 0 0 9.002-5.998Z"></path>
-                        </svg>
-                    </button>
-                    <button id="currentAgentSettingsBtn" class="header-button" title="当前Agent设置" style="display: none;">⚙️ Agent设置</button>
-                    <button id="voiceChatBtn" class="header-button" title="语音聊天" style="margin-right: 5px; display: none;">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="18" height="18">
-                            <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.49 6-3.31 6-6.72h-1.7z"></path>
-                        </svg>
-                    </button>
-                </div>
-            </header>
-            <div class="chat-messages-container">
-                <div class="chat-messages" id="chatMessages">
-                    </div>
-            </div>
-            <footer class="chat-input-area">
-                <div class="attachment-preview-area" id="attachmentPreviewArea"></div>
-                <textarea id="messageInput" placeholder="输入消息... (Shift+Enter 换行)" rows="1" disabled></textarea>
-                <button id="sendMessageBtn" title="发送消息 (Ctrl+Enter)" disabled>
-                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 512 512" fill="currentColor"><path d="M474.444 19.857a20.336 20.336 0 0 0-21.592-2.781L33.737 213.8v38.066l176.037 70.414L322.69 496h38.074l120.3-455.4a20.342 20.342 0 0 0-6.62-20.743ZM337.257 459.693L240.2 310.37l149.353-163.582l-23.631-21.576L215.4 290.069L70.257 232.012L443.7 56.72Z"/></svg>
-                </button>
-                 <button id="attachFileBtn" title="发送文件" disabled>
-                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="4 4 56 56" fill="currentColor"><path d="M 18.505859 9.4140625 C 15.577379 9.4140625 13.181641 11.809801 13.181641 14.738281 L 13.181641 50.154297 C 13.181641 53.082777 15.577379 55.478516 18.505859 55.478516 L 46.644531 55.478516 C 49.573011 55.478516 51.96875 53.082777 51.96875 50.154297 L 51.96875 29.148438 A 1.0001 1.0001 0 1 0 49.96875 29.148438 L 49.96875 50.154297 C 49.96875 52.001817 48.492051 53.478516 46.644531 53.478516 L 18.505859 53.478516 C 16.65834 53.478516 15.181641 52.001817 15.181641 50.154297 L 15.181641 14.738281 C 15.181641 12.890761 16.65834 11.414062 18.505859 11.414062 L 36.712891 11.414062 L 48.449219 24.03125 L 39.064453 24.03125 C 38.283048 24.03125 37.669922 23.420077 37.669922 22.638672 L 37.669922 16.798828 A 1.0001 1.0001 0 1 0 35.669922 16.798828 L 35.669922 22.638672 C 35.669922 24.501267 37.201858 26.03125 39.064453 26.03125 L 50.744141 26.03125 A 1.0001 1.0001 0 0 0 51.476562 24.351562 L 37.880859 9.734375 A 1.0001 1.0001 0 0 0 37.148438 9.4140625 L 18.505859 9.4140625 z"></path></svg>
-                </button>
-            </footer>
-        </main>
-        <div class="resizer" id="resizerRight"></div>
-        <aside class="notifications-sidebar" id="notificationsSidebar">
-            <header class="notifications-header">
-                <h4 id="notificationTitle" style="display: none;">VCP 通知</h4>
-                <div class="datetime-container">
-                    <div id="digitalClock" class="digital-clock"></div>
-                    <div id="dateDisplay" class="date-display"></div>
-                </div>
-                <div class="notification-header-actions">
-                    <button id="openForumBtn" class="header-button" title="左键VCP论坛/右键VCPMemo中心">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-                        </svg>
-                    </button>
-                    <button id="doNotDisturbBtn" class="header-button" title="过滤模式（左键总开关/右键设置过滤规则）">过滤</button>
-                    <button id="clearNotificationsBtn" title="清空通知">清空</button>
-                </div>
-            </header>
-            <div class="notifications-status" id="vcpLogConnectionStatus">
-                VCPLog: 未连接
-            </div>
-            <ul class="notifications-list" id="notificationsList">
-                </ul>
-            <div id="inviteAgentButtonsContainer" class="invite-agent-buttons-container" style="display: none; padding: 10px; border-top: 1px solid var(--border-color); margin-top:10px;">
-                <!-- 邀请发言按钮将由 JavaScript 动态填充到这里 -->
-            </div>
-            <hr class="section-divider">
-            <div class="notes-section">
-                <button id="openTranslatorBtn" class="header-button" title="翻译">
-                    <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 21h7.5m-9-13.5h6m-6 4.5h6m-10.5-6.75h6a2.25 2.25 0 0 1 2.25 2.25v10.5a2.25 2.25 0 0 1-2.25 2.25h-6a2.25 2.25 0 0 1-2.25-2.25v-10.5A2.25 2.25 0 0 1 10.5 3.75ZM15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z" />
-                    </svg>
-                    翻译
-                </button>
-                <button id="openNotesBtn" class="header-button" title="打开笔记">
-                    <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.2-8.2zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10"></path>
-                    </svg>
-                    笔记
-                </button>
-                <button id="openMusicBtn" class="header-button" title="音乐播放器">
-                    <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 18V5l12-2v13M9 18a3 3 0 100-6 3 3 0 000 6zm12-2a3 3 0 100-6 3 3 0 000 6z"></path>
-                    </svg>
-                    音乐
-                </button>
-                <button id="openCanvasBtn" class="header-button" title="协同">
-                    <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5"></path>
-                    </svg>
-                    协同
-                </button>
-            </div>
-        </aside>
-    </div>
- 
-    <div id="modal-container"></div>
-    <template id="globalSettingsModalTemplate">
-        <div class="modal" id="globalSettingsModal">
-            <div class="modal-content">
-                <span class="close-button" onclick="uiHelperFunctions.closeModal('globalSettingsModal')">×</span>
-                <h2>全局设置</h2>
-                <form id="globalSettingsForm">
-                    <!-- 用户身份容器 -->
-                    <div class="agent-identity-container">
-                        <div class="agent-identity-main">
-                            <div class="agent-avatar-wrapper">
-                                <img id="userAvatarPreview" src="assets/default_user_avatar.png" alt="用户头像预览" class="agent-avatar-display" style="display: block;">
-                                <label for="userAvatarInput" class="avatar-upload-overlay">
-                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
-                                        <circle cx="12" cy="13" r="4"></circle>
-                                    </svg>
-                                </label>
-                                <input type="file" id="userAvatarInput" name="userAvatar" accept="image/png, image/jpeg, image/gif" style="display: none;">
-                            </div>
-                            <div class="agent-name-wrapper">
-                                <label for="userName">用户名:</label>
-                                <input type="text" id="userName" name="userName" placeholder="您的用户名" required>
-                            </div>
-                        </div>
-                        
-                        <!-- 用户自定义样式设置 - 可折叠 -->
-                        <div class="agent-style-collapsible-container collapsed">
-                            <div class="style-collapse-header" id="userStyleCollapseHeader">
-                                <span class="style-collapse-icon">▶</span>
-                                <span class="style-collapse-title">自定义样式设置</span>
-                            </div>
-                            <div class="agent-style-controls">
-                                <div class="style-control-item">
-                                    <label for="userAvatarBorderColor">头像外框颜色:</label>
-                                    <div class="color-input-group">
-                                        <input type="color" id="userAvatarBorderColor" name="userAvatarBorderColor" value="#3d5a80">
-                                        <input type="text" id="userAvatarBorderColorText" placeholder="#3d5a80" maxlength="7">
-                                    </div>
-                                </div>
-                                <div class="style-control-item">
-                                    <label for="userNameTextColor">名称文字颜色:</label>
-                                    <div class="color-input-group">
-                                        <input type="color" id="userNameTextColor" name="userNameTextColor" value="#ffffff">
-                                        <input type="text" id="userNameTextColorText" placeholder="#ffffff" maxlength="7">
-                                    </div>
-                                </div>
-                                
-                                <!-- 重置颜色按钮 -->
-                                <div class="style-control-item full-width">
-                                    <button type="button" id="resetUserAvatarColorsBtn" class="reset-colors-btn">
-                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-                                            <path d="M21 3v5h-5"></path>
-                                            <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-                                            <path d="M3 21v-5h5"></path>
-                                        </svg>
-                                        重置为头像默认颜色
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                    
-                    <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
-                    <div>
-                        <label for="vcpServerUrl">VCP 服务器 URL:</label>
-                        <input type="url" id="vcpServerUrl" name="vcpServerUrl" placeholder="将自动补全 /v1/chat/completions" required>
-                    </div>
-                    <div>
-                        <label for="vcpApiKey">VCP API Key:</label>
-                        <input type="password" id="vcpApiKey" name="vcpApiKey">
-                    </div>
-                    <div>
-                        <label for="vcpLogUrl">VCP WebSocket服务器 URL:</label>
-                        <input type="url" id="vcpLogUrl" name="vcpLogUrl">
-                    </div>
-                    <div>
-                        <label for="vcpLogKey">VCP WebSocket鉴权 Key:</label>
-                        <input type="password" id="vcpLogKey" name="vcpLogKey">
-                    </div>
-                    <div class="form-group">
-                        <label>网络笔记路径:</label>
-                        <div id="networkNotesPathsContainer" style="display: flex; flex-direction: column; gap: 8px;">
-                            <!-- Path inputs will be dynamically added here -->
-                        </div>
-                        <button type="button" id="addNetworkPathBtn" class="sidebar-button small-button" style="margin-top: 8px; width: auto; padding: 4px 10px;">添加路径</button>
-                    </div>
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                        <label for="enableAgentBubbleTheme">开启Agent自定义气泡主题</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableAgentBubbleTheme" name="enableAgentBubbleTheme" checked>
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                        <label for="enableSmoothStreaming">开启高级流式渲染</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableSmoothStreaming" name="enableSmoothStreaming">
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-                    <div class="form-group-inline">
-                        <div>
-                            <label for="minChunkBufferSize" style="display: block; margin-bottom: 4px;">最小渲染Chunk字数 (≥1):</label>
-                            <input type="number" id="minChunkBufferSize" name="minChunkBufferSize" min="1" value="16" style="width: 80px;">
-                        </div>
-                        <div style="margin-left: 20px;">
-                            <label for="smoothStreamIntervalMs" style="display: block; margin-bottom: 4px;">最小渲染Chunk间隔 (ms, ≥1):</label>
-                            <input type="number" id="smoothStreamIntervalMs" name="smoothStreamIntervalMs" min="1" value="100" style="width: 80px;">
-                        </div>
-                    </div>
-                    <div>
-                    </div>
-
-                    <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
-
-                    <div id="assistantAgentContainer" style="margin-top: 15px;">
-                        <label for="assistantAgent">划词助手 Agent:</label>
-                        <select id="assistantAgent" name="assistantAgent">
-                            <option value="">请选择一个Agent</option>
-                            <!-- Agent list will be populated by JS -->
-                        </select>
-                    </div>
-
-                    <div id="topicSummaryModelContainer" style="margin-top: 15px;">
-                        <label for="topicSummaryModel">话题总结模型:</label>
-                        <div class="model-input-container">
-                            <input type="text" id="topicSummaryModel" name="topicSummaryModel" placeholder="默认: gemini-2.5-flash-preview-05-20">
-                            <button type="button" id="openTopicSummaryModelSelectBtn" class="small-button" title="选择模型">
-                                <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="16" height="16">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9"></path>
-                                </svg>
+                    <div class="sidebar-subtab-item sidebar-search-subtab">
+                        <div class="topic-search-container">
+                            <span class="agent-search-icon" aria-hidden="true">
+                                <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 12px" aria-hidden="true">search</span>
+                            </span>
+                            <input type="text" id="agentSearchInput" placeholder="搜索助手或群..."
+                                aria-label="搜索助手或群" class="topic-search-input">
+                            <button id="nextUiAgentSearchClose" class="next-ui-agent-search-close" type="button"
+                                title="关闭搜索" aria-label="关闭助手搜索">
+                                <span class="vcp-ui-icon" aria-hidden="true">x</span>
                             </button>
                         </div>
                     </div>
+                </div>
+                <div class="sidebar-list-scroll">
+                    <ul class="agent-list" id="agentList">
+                    <!-- 示例:
+                    <li class="active" data-agent-id="xiaoke">
+                        <img src="assets/default_avatar.png" alt="小克头像" class="avatar">
+                        <span class="agent-name">猫娘小克</span>
+                    </li>
+                    -->
+                    </ul>
+                </div>
 
-                    <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
-
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                        <label for="enableDistributedServer">启用VCP分布式服务器</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableDistributedServer" name="enableDistributedServer">
-                            <span class="slider round"></span>
-                        </label>
+            </div>
+            <div class="sidebar-tab-content" id="tabContentTopics" role="tabpanel" aria-hidden="true">
+                <!-- 话题内容区 -->
+                <div class="topics-header-container">
+                    <div class="next-ui-topic-tools">
+                        <button id="nextUiCreateTopicBtn" class="next-ui-create-topic-trigger" type="button">
+                            <span class="vcp-ui-icon" aria-hidden="true">plus</span>
+                            <span>新建话题</span>
+                        </button>
+                        <button id="topicSortMode" class="next-ui-topic-icon-trigger topic-sort-bell" type="button"
+                            aria-label="话题排序：创建时间。切换到最近对话" title="按创建时间排序 · 切换到最近对话" data-mode="created">
+                            <span class="vcp-ui-icon bell-quiet" aria-hidden="true">notifications</span>
+                            <span class="vcp-ui-icon bell-ringing" aria-hidden="true">notifications_active</span>
+                        </button>
+                        <button id="nextUiManageTopicsBtn" class="next-ui-topic-icon-trigger" type="button"
+                            title="左键筛选分类 · 右键管理话题" aria-label="分类筛选；右键管理话题" aria-controls="topicCategoryPopover" aria-expanded="false" aria-pressed="false">
+                            <span class="vcp-ui-icon" aria-hidden="true">list-checks</span>
+                        </button>
+                        <button id="nextUiTopicSearchTrigger" class="next-ui-topic-icon-trigger" type="button"
+                            title="搜索话题" aria-label="搜索话题" aria-controls="topicSearchInput" aria-expanded="false">
+                            <span class="vcp-ui-icon" aria-hidden="true">search</span>
+                        </button>
                     </div>
-
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                        <label for="enableVcpToolInjection">开启VCP工具信息注入上下文</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableVcpToolInjection" name="enableVcpToolInjection">
-                            <span class="slider round"></span>
-                        </label>
+                    <div id="topicCategoryPopover" class="topic-category-filter" popover="auto" role="group" aria-label="分类筛选">
+                        <div class="topic-category-grid"></div>
                     </div>
-
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                        <label for="enableThoughtChainInjection" title="开启后，AI 的元思考内容（Thought Chain）将保留在上下文中，否则将被自动清理。">元思考注入 AI 上下文</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableThoughtChainInjection" name="enableThoughtChainInjection">
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                        <label for="enableAiMessageButtons" title="开启后，AI回复中的按钮将可以点击并自动发送消息">启用AI消息快捷按钮</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableAiMessageButtons" name="enableAiMessageButtons">
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-                    <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
-    
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                        <label for="enableContextSanitizer" title="开启后，在提交给AI的上下文中，较早的AI消息的HTML将被转换为Markdown以节省Token。">上下文HTML标签转MD净化器</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableContextSanitizer" name="enableContextSanitizer">
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-
-                    <div class="form-group" id="contextSanitizerDepthContainer" style="display: none; margin-bottom: 20px;">
-                        <label for="contextSanitizerDepth">净化初始深度:</label>
-                        <input type="number" id="contextSanitizerDepth" name="contextSanitizerDepth" min="0" value="2" style="width: 80px;">
-                        <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
-                            例如: 设置为2，则从倒数第3条AI消息开始净化。设置为0，则净化所有AI消息。
-                        </small>
-                    </div>
-
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center;">
-                        <label for="agentMusicControl">启用Agent音乐控制</label>
-                        <label class="switch">
-                            <input type="checkbox" id="agentMusicControl" name="agentMusicControl">
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-
-                    <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
-
-                    <div class="form-group" style="margin-bottom: 20px;">
-                        <label for="continueWritingPrompt">中键续写默认提示词:</label>
-                        <input type="text" id="continueWritingPrompt" name="continueWritingPrompt" placeholder="默认: 请继续" value="请继续">
-                        <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
-                            提示：在输入框上中键点击时，如果输入框为空则使用此提示词进行续写；使用 ctrl/command+d 快速使用。
-                        </small>
-                    </div>
-
-                    <div class="form-group" style="margin-bottom: 20px;">
-                        <label for="flowlockContinueDelay">心流锁续写延迟 (秒):</label>
-                        <input type="number" id="flowlockContinueDelay" name="flowlockContinueDelay" min="1" max="300" step="1" value="5" style="width: 80px;">
-                        <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
-                            提示：AI完成一次续写后，等待指定秒数再开始下一次续写。
-                        </small>
-                    </div>
-
-                    <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
-
-                    <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                        <label for="enableMiddleClickQuickAction">启用在聊天气泡中的中键快捷功能</label>
-                        <label class="switch">
-                            <input type="checkbox" id="enableMiddleClickQuickAction" name="enableMiddleClickQuickAction">
-                            <span class="slider round"></span>
-                        </label>
-                    </div>
-
-                    <div class="form-group" id="middleClickQuickActionContainer" style="display: none; margin-bottom: 20px;">
-                        <label for="middleClickQuickAction">中键快速执行功能:</label>
-                        <select id="middleClickQuickAction" name="middleClickQuickAction">
-                            <option value="">请选择要快速执行的功能</option>
-                            <option value="edit">编辑消息</option>
-                            <option value="copy">复制文本</option>
-                            <option value="createBranch">创建分支</option>
-                            <option value="forward">转发消息</option>
-                            <option value="readAloud">朗读气泡</option>
-                            <option value="readMode">阅读模式</option>
-                            <option value="regenerate">重新回复</option>
-                            <option value="delete">删除消息</option>
-                        </select>
-                        <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
-                            提示：启用后，中键按下消息气泡，1 秒内松开将快速执行选中的右键菜单功能
-                        </small>
-                    </div>
-
-                    <!-- 重新回复保险机制开关 - 仅在中键快速执行功能为重新回复时显示 -->
-                    <div class="form-group" id="regenerateConfirmationContainer" style="display: none; margin-bottom: 15px;">
-                        <div class="form-group-inline" style="justify-content: space-between; align-items: center;">
-                            <label for="enableRegenerateConfirmation" title="开启后，当重新回复的消息不是最后一条时会显示确认对话框">重新回复保险机制</label>
-                            <label class="switch">
-                                <input type="checkbox" id="enableRegenerateConfirmation" name="enableRegenerateConfirmation">
-                                <span class="slider round"></span>
-                            </label>
+                    <div class="sidebar-subtab-item sidebar-search-subtab">
+                        <div class="topic-search-container">
+                            <span class="agent-search-icon" aria-hidden="true">
+                                <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 12px" aria-hidden="true">search</span>
+                            </span>
+                            <input type="text" id="topicSearchInput" placeholder="搜索话题或未读话题"
+                                title="输入“未读话题”或“unread topic”将未读话题置顶"
+                                aria-label="搜索话题或未读话题"
+                                class="topic-search-input">
+                            <button id="nextUiTopicSearchClose" class="next-ui-topic-search-close" type="button"
+                                title="关闭搜索" aria-label="关闭话题搜索">
+                                <span class="vcp-ui-icon" aria-hidden="true">x</span>
+                            </button>
                         </div>
                     </div>
+                </div>
+                <div class="sidebar-list-scroll">
+                    <ul class="topic-list" id="topicList">
+                    <!-- 话题列表将在这里动态加载 -->
+                    </ul>
+                </div>
+                <div class="next-ui-topic-manage-panel" aria-hidden="true">
+                    <div class="next-ui-topic-manage-selection">
+                        <button id="nextUiSelectAllTopicsBtn" class="next-ui-topic-manage-button" type="button"
+                            title="全选话题" aria-label="全选话题">
+                            <span class="vcp-ui-icon" aria-hidden="true">check_box_outline_blank</span>
+                        </button>
+                        <span id="nextUiTopicSelectionCount" aria-live="polite">已选择 0 项</span>
+                    </div>
+                    <div class="next-ui-topic-manage-actions">
+                        <button id="nextUiDeleteTopicsBtn" class="next-ui-topic-manage-button danger" type="button"
+                            title="删除所选话题" aria-label="删除所选话题" disabled>
+                            <span class="vcp-ui-icon" aria-hidden="true">delete</span>
+                        </button>
+                        <button id="nextUiExitTopicManageBtn" class="next-ui-topic-manage-button" type="button"
+                            title="退出管理" aria-label="退出话题管理">
+                            <span class="vcp-ui-icon" aria-hidden="true">close</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+            <div class="sidebar-tab-content" id="tabContentSettings" data-settings-presentation="unified" role="tabpanel" aria-hidden="true">
+                <!-- 设置内容区 -->
+                <div class="settings-header-bar">
+                    <h2>设置</h2>
+                    <button id="globalSettingsBtn" class="sidebar-button global-settings-btn" type="button">全局设置</button>
+                </div>
 
-                    <div class="form-group" id="middleClickAdvancedContainer" style="display: none; margin-bottom: 20px;">
-                        <div class="form-group-inline" style="justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                            <label for="enableMiddleClickAdvanced">启用高级中键九宫格选择</label>
-                            <label class="switch">
-                                <input type="checkbox" id="enableMiddleClickAdvanced" name="enableMiddleClickAdvanced">
-                                <span class="slider round"></span>
-                            </label>
+                <!-- Schema-rendered settings surfaces. The hosts stay empty in the
+                     document so inactive settings can be physically unmounted. -->
+                <div id="agentSettingsContainer" class="settings-sidebar-surface-view" data-settings-view="agent"></div>
+                <div id="groupSettingsContainer" class="settings-sidebar-surface-view" data-settings-view="group"></div>
+                <p id="selectAgentPromptForSettings" style="display: block;">请先在“助手”标签页选择一个Agent以查看或修改其设置。</p>
+            </div>
+            <div class="next-ui-account-dock">
+                <div id="nextUiAccountMenu" class="next-ui-account-menu" role="menu" aria-label="界面快捷设置" hidden>
+                    <button id="nextUiAccountAppearanceStudioBtn" class="next-ui-account-menu-item" role="menuitem" type="button"
+                        role="menuitem">
+                        <span class="vcp-ui-icon" aria-hidden="true">tune</span>
+                        <span class="next-ui-account-menu-label">外观与布局</span>
+                        <span id="nextUiAccountAppearanceStudioValue" class="next-ui-account-menu-value">自定义</span>
+                        <span class="vcp-ui-icon next-ui-account-menu-chevron" aria-hidden="true">chevron-right</span>
+                    </button>
+                    <button id="nextUiAccountThemeStoreBtn" class="next-ui-account-menu-item" role="menuitem" type="button"
+                        role="menuitem" aria-label="打开主题管理器">
+                        <span class="vcp-ui-icon" aria-hidden="true">palette</span>
+                        <span class="next-ui-account-menu-label">主题管理器</span>
+                        <span class="vcp-ui-icon next-ui-account-menu-chevron" aria-hidden="true">chevron-right</span>
+                    </button>
+                    <button id="nextUiAccountThemeToggleBtn" class="next-ui-account-menu-item" role="menuitem" type="button"
+                        role="menuitem" aria-label="切换深色或浅色模式">
+                        <span id="nextUiAccountThemeIcon" class="vcp-ui-icon" aria-hidden="true">dark_mode</span>
+                        <span id="nextUiAccountThemeLabel" class="next-ui-account-menu-label">切换为深色模式</span>
+                    </button>
+                </div>
+                <button id="nextUiAccountMenuTrigger" class="next-ui-account-trigger" type="button"
+                    aria-haspopup="menu" aria-controls="nextUiAccountMenu" aria-expanded="false">
+                    <img id="nextUiAccountAvatar" src="assets/default_user_avatar.png" alt="用户头像" width="32" height="32">
+                    <span id="nextUiAccountName">用户</span>
+                    <span class="vcp-ui-icon next-ui-account-expand-icon" aria-hidden="true">chevron-down</span>
+                </button>
+                <button id="nextUiAccountSettingsBtn" class="next-ui-account-settings" role="menuitem" type="button"
+                    title="全局设置" aria-label="全局设置">
+                    <span class="vcp-ui-icon vcp-settings-icon" aria-hidden="true">settings</span>
+                </button>
+            </div>
+        </aside>
+        <div class="resizer" id="resizerLeft"></div>
+        <section id="nextUiMainPanel" class="next-ui-main-panel" role="tabpanel" aria-labelledby="nextUiHomeTab">
+          <main class="main-content">
+            <header class="chat-header vcp-ui-scope">
+                <div class="chat-header-spacer" aria-hidden="true"></div>
+                <div class="chat-agent-pill" id="chatAgentPill">
+                    <img id="chatAgentAvatar" class="chat-agent-pill-avatar" src="assets/icon.png" alt="" />
+                    <h3 id="currentChatAgentName" class="chat-agent-pill-name">选择一个Agent开始聊天</h3>
+                    <span id="chatAgentPillPaneBtn" class="chat-agent-pill-pane-btn" aria-hidden="true">
+                        <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 14px" aria-hidden="true">chevron-right</span>
+                    </span>
+                </div>
+                <div class="chat-actions">
+                    <button id="toggleAssistantBtn" class="header-button" type="button"
+                        title="点击：开关划词助手｜长按：直接呼出" aria-label="划词助手开关与呼出">
+                        <svg class="assistant-control-icon-next lucide lucide-scan-text" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+                            <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+                            <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+                            <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+                            <path d="M7 8h8"></path>
+                            <path d="M7 12h10"></path>
+                            <path d="M7 16h6"></path>
+                        </svg>
+                    </button>
+                    <button id="voiceChatBtn" class="header-button" type="button" title="语音聊天"
+                        style="margin-right: 5px; display: none;">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none"
+                            stroke="currentColor" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="5" y="1.5" width="6" height="9" rx="3"></rect>
+                            <path d="M2.35 8.675C3.075 11.3 5.2 13.125 8 13.125C10.8 13.125 12.925 11.3 13.65 8.675M8 13.125V15"></path>
+                        </svg>
+                    </button>
+
+                    <button id="currentAgentSettingsBtn" class="header-button" type="button" title="当前Agent设置" style="display: none;">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="2.6 0 97 44" width="97" height="44"
+                            aria-hidden="true">
+                            <g transform="translate(1 2) scale(1.62)" stroke="currentColor" stroke-width="2" fill="none"
+                                stroke-linejoin="round" stroke-linecap="round">
+                                <path
+                                    d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z">
+                                </path>
+                                <path d="M12 8v6"></path>
+                                <path d="M9 11h6"></path>
+                            </g>
+                            <g fill="currentColor" font-family="system-ui, -apple-system, sans-serif" font-size="15"
+                                font-weight="500">
+                                <text x="45" y="19">CREATE</text>
+                                <text x="45" y="35">TOPIC</text>
+                            </g>
+                        </svg>
+                        <span class="button-label">新建聊天话题</span>
+                    </button>
+                    <button id="toggleStatusPanelBtn" class="header-button" type="button" hidden
+                        title="隐藏状态面板" aria-label="隐藏状态面板" aria-pressed="true">
+                        <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 18px" aria-hidden="true">list-todo</span>
+                    </button>
+                    <button id="toggleSidePaneChatBtn" class="header-button" type="button" title="左键展开侧栏/右键监控面板"
+                        aria-label="展开侧栏" aria-controls="vcpSidePane" aria-expanded="false">
+                        <svg class="lucide lucide-panel-right" viewBox="0 0 24 24" width="20" height="20" fill="none"
+                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+                            <path d="M15 3v18"></path>
+                        </svg>
+                    </button>
+                    <span id="nextUiChatNotificationHost" class="next-ui-notification-toggle-host"><button id="toggleNotificationsBtn" class="header-button" type="button" title="左键打开通知面板/右键监控面板"
+                        aria-label="打开通知面板" aria-controls="notificationsSidebar" aria-expanded="false">
+                        <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 24px" aria-hidden="true">bell</span>
+                    </button></span>
+                </div>
+            </header>
+            <div class="chat-messages-container vcp-ui-scope" data-density="comfortable">
+                <section id="nextUiEmptyState" class="next-ui-empty-state" aria-hidden="true">
+                    <div class="next-ui-empty-state-content">
+                        <div class="next-ui-empty-brand" role="img" aria-label="VCPChat">
+                            <svg class="next-ui-empty-brand-svg" viewBox="0 0 900 190" aria-hidden="true">
+                                <defs>
+                                    <linearGradient id="nextUiEmptyStaticStroke" x1="0%" y1="0%" x2="100%" y2="0%">
+                                        <stop offset="0%" stop-color="var(--next-empty-flow-primary)"></stop>
+                                        <stop offset="50%" stop-color="var(--next-empty-flow-primary)"></stop>
+                                        <stop offset="50%" stop-color="var(--next-empty-flow-secondary)"></stop>
+                                        <stop offset="100%" stop-color="var(--next-empty-flow-secondary)"></stop>
+                                    </linearGradient>
+                                    <filter id="nextUiEmptyLogoGlow" x="-20%" y="-40%" width="140%" height="180%">
+                                        <feGaussianBlur stdDeviation="4" result="blur"></feGaussianBlur>
+                                        <feComposite in="SourceGraphic" in2="blur" operator="over"></feComposite>
+                                    </filter>
+                                </defs>
+                                <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle"
+                                    class="next-ui-empty-brand-text next-ui-empty-brand-base">VCPCHAT</text>
+                                <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle"
+                                    class="next-ui-empty-brand-text next-ui-empty-brand-flow next-ui-empty-brand-cyan"
+                                    filter="url(#nextUiEmptyLogoGlow)">VCPCHAT</text>
+                                <text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle"
+                                    class="next-ui-empty-brand-text next-ui-empty-brand-flow next-ui-empty-brand-pink"
+                                    filter="url(#nextUiEmptyLogoGlow)">VCPCHAT</text>
+                            </svg>
                         </div>
-
-                        <div class="form-group" id="middleClickAdvancedSettings" style="display: none; margin-bottom: 15px;">
-                            <label for="middleClickAdvancedDelay">九宫格出现延迟 (毫秒):</label>
-                            <input type="number" id="middleClickAdvancedDelay" name="middleClickAdvancedDelay" min="1000" max="5000" step="100" value="1000" style="width: 100px;">
-                            <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
-                                提示：中键按下后不松开，延迟若干时间 (1000-5000ms) 后出现九宫格选择界面，按住鼠标移动到相关功能后松开即可完成快速设置。
-                            </small>
+                        <p id="nextUiEmptyTagline" class="next-ui-empty-tagline">语义级打穿 AI、UI/UX、APP 与人类想象力的边界</p>
+                    </div>
+                </section>
+                <div class="chat-messages" id="chatMessages">
+                </div>
+            </div>
+            <!-- 放在 #chatMessages 之外：消息列表重渲染会清空它，按钮不能跟着被删 -->
+            <button id="floatingSelectionSideChatBtn" class="floating-selection-side-chat-btn vcp-ui-scope" type="button" hidden title="在侧栏提问" aria-label="在侧栏提问">
+                <span class="vcp-ui-icon" aria-hidden="true">chat_bubble</span>
+                <span>在侧栏提问</span>
+            </button>
+            <footer class="chat-input-area vcp-ui-scope" aria-label="消息输入区">
+                <div class="chat-input-card">
+                    <span class="composer-tool-light" aria-hidden="true">
+                        <span class="composer-tool-light-seed"></span>
+                        <span class="composer-tool-light-half composer-tool-light-mirror"><span class="composer-tool-light-travel"><span class="composer-tool-light-drop"></span></span></span>
+                        <span class="composer-tool-light-half"><span class="composer-tool-light-travel"><span class="composer-tool-light-drop"></span></span></span>
+                    </span>
+                    <div class="attachment-preview-area" id="attachmentPreviewArea"></div>
+                    <textarea id="messageInput" placeholder="输入消息... (Shift+Enter 换行)"
+                        aria-label="消息内容" rows="1" disabled></textarea>
+                    <div class="chat-input-actions">
+                        <button id="quickNewTopicBtn" type="button" title="高级回复" aria-label="打开高级回复设置" aria-haspopup="dialog" aria-expanded="false">
+                            <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 24px" aria-hidden="true">plus</span>
+                        </button>
+                        <button id="attachFileBtn" type="button" title="发送文件（左键常规发送 · 右键以源文件链路引用）" aria-label="发送文件（左键常规发送，右键以源文件链路引用）" disabled>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                stroke-linejoin="round" class="lucide lucide-paperclip-icon lucide-paperclip"
+                                aria-hidden="true">
+                                <path
+                                    d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" />
+                            </svg>
+                        </button>
+                        <button id="emoticonTriggerBtn" type="button" title="打开表情包" aria-label="打开表情包" disabled>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                stroke-linejoin="round" class="lucide lucide-sticker-icon lucide-sticker"
+                                aria-hidden="true">
+                                <path
+                                    d="M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z" />
+                                <path d="M15 3v5a1 1 0 0 0 1 1h5" />
+                                <path d="M8 13h.01" />
+                                <path d="M16 13h.01" />
+                                <path d="M10 16s.8 1 2 1c1.3 0 2-1 2-1" />
+                            </svg>
+                        </button>
+                        <button id="workspacePickerBtn" type="button" title="当前工作区：全部" aria-label="选择当前工作区" aria-haspopup="menu" aria-expanded="false">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                stroke-linejoin="round" class="lucide lucide-folder-git-2" aria-hidden="true">
+                                <path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5" />
+                                <circle cx="13" cy="12" r="2" />
+                                <path d="M18 19c-2.8 0-5-2.2-5-5v8" />
+                                <circle cx="20" cy="19" r="2" />
+                            </svg>
+                        </button>
+                        <button id="contextPressureBtn" class="chat-context-pressure-button" type="button" title="上下文压力：待命（点击查看详情）" aria-label="上下文压力：待命（点击查看详情）" aria-haspopup="dialog" aria-expanded="false" data-pressure-level="idle" data-compacting="false" data-streaming="false">
+                            <svg class="vcp-pressure-ring-svg" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                                <circle class="vcp-pressure-ring-track" cx="12" cy="12" r="8" fill="none" stroke-width="2.4" />
+                                <circle class="vcp-pressure-ring-progress" cx="12" cy="12" r="8" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="50.27" stroke-dashoffset="50.27" />
+                                <circle class="vcp-pressure-ring-core" cx="12" cy="12" r="2.6" />
+                            </svg>
+                            <span class="vcp-pressure-badge" aria-hidden="true">--</span>
+                        </button>
+                        <button id="optimizeInputBtn" class="chat-optimize-button" type="button" title="输入优化" aria-label="输入优化" hidden disabled>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M3.1 13.9 2 12.8a.8.8 0 0 1 0-1.1l7.2-7.2a.8.8 0 0 1 1.1 0l1.2 1.2a.8.8 0 0 1 0 1.1l-7.2 7.1a.8.8 0 0 1-1.2 0ZM7.8 5.9l2.3 2.3M12.8 1.6v3.2m-1.6-1.6h3.2M4.3 2.5v2.2M3.2 3.6h2.2" />
+                            </svg>
+                        </button>
+                        <button id="sendMessageBtn" type="button" title="发送消息" aria-label="发送消息" disabled>
+                            <span class="vcp-ui-icon" aria-hidden="true">arrow-up</span>
+                        </button>
+                    </div>
+                </div>
+            </footer>
+          </main>
+          <div class="resizer vcp-ui-scope" id="resizerRight"></div>
+          <aside class="vcp-side-pane vcp-ui-scope" id="vcpSidePane" aria-label="工作区侧栏" aria-hidden="true">
+            <header class="side-pane-tab-bar">
+                <button id="sidePaneTabOverviewBtn" class="side-pane-action-btn" type="button" title="标签页概览" aria-label="标签页概览">
+                    <svg class="lucide lucide-chevrons-down" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 6 5 5 5-5"/><path d="m7 13 5 5 5-5"/></svg>
+                </button>
+                <button id="sidePaneHomeBtn" class="side-pane-action-btn side-pane-home-btn" type="button" title="首页" aria-label="首页" aria-pressed="false">
+                    <svg class="lucide lucide-house" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                </button>
+                <div class="side-pane-tabs" role="tablist" aria-label="侧边栏标签页"></div>
+                <div class="side-pane-tab-actions">
+                    <button id="addSidePaneChatBtn" class="side-pane-action-btn" type="button" title="新标签页" aria-label="新标签页">
+                        <svg class="lucide lucide-plus" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                    </button>
+                    <button id="closeSidePaneBtn" class="side-pane-action-btn" type="button" title="收起侧边栏" aria-label="收起侧边栏">
+                        <svg class="lucide lucide-panel-right-close" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>
+                    </button>
+                </div>
+                <div id="sidePaneTabOverviewPopover" class="side-pane-tab-overview-popover" role="dialog" aria-label="标签页概览" hidden>
+                    <div class="side-pane-overview-search">
+                        <span class="vcp-ui-icon" aria-hidden="true">search</span>
+                        <input type="text" class="side-pane-overview-input" placeholder="搜索标签页..." aria-label="搜索标签页">
+                    </div>
+                    <div class="side-pane-overview-list" id="sidePaneOpenTabsList"></div>
+                </div>
+                <div id="sidePaneTabContextMenu" class="side-pane-context-menu" role="menu" aria-label="标签页操作" hidden>
+                    <button type="button" class="side-pane-menu-item" role="menuitem" data-action="close-tab">关闭当前标签页</button>
+                    <button type="button" class="side-pane-menu-item" role="menuitem" data-action="close-others">关闭其他标签页</button>
+                    <button type="button" class="side-pane-menu-item" role="menuitem" data-action="close-all">关闭所有标签页</button>
+                </div>
+            </header>
+            <div class="side-pane-content-container">
+                <section class="side-pane-view active" id="sidePaneViewLauncher" data-tab-id="launcher" role="tabpanel" aria-label="新标签页">
+                    <div class="side-pane-open-tab-shell">
+                        <div class="music-capsule" hidden role="group" aria-label="VMusic 播放控制">
+                            <div class="music-capsule-surface">
+                                <div class="music-capsule-details" inert>
+                                    <span class="music-capsule-title" aria-live="polite"></span>
+                                    <button type="button" data-music-command="previous" aria-label="上一曲"><span class="vcp-ui-icon" aria-hidden="true">skip-back</span></button>
+                                    <button type="button" data-music-command="toggle" aria-label="播放"><span class="music-capsule-play"><span class="vcp-ui-icon" aria-hidden="true">play_arrow</span></span><span class="music-capsule-pause" hidden><span class="vcp-ui-icon" aria-hidden="true">pause</span></span></button>
+                                    <button type="button" data-music-command="next" aria-label="下一曲"><span class="vcp-ui-icon" aria-hidden="true">skip-forward</span></button>
+                                </div>
+                                <button type="button" class="music-capsule-trigger" aria-label="当前音乐" aria-expanded="false"><span class="vcp-ui-icon" aria-hidden="true">music_note</span></button>
+                            </div>
+                        </div>
+                        <div class="side-pane-launcher-portrait" aria-hidden="true" hidden>
+                            <div class="side-pane-launcher-portrait-layer" data-portrait-active>
+                                <img class="side-pane-launcher-portrait-image" data-portrait-theme="default" alt="" draggable="false">
+                                <img class="side-pane-launcher-portrait-image" data-portrait-theme="light" alt="" draggable="false" hidden>
+                            </div>
+                            <div class="side-pane-launcher-portrait-layer">
+                                <img class="side-pane-launcher-portrait-image" data-portrait-theme="default" alt="" draggable="false" hidden>
+                                <img class="side-pane-launcher-portrait-image" data-portrait-theme="light" alt="" draggable="false" hidden>
+                            </div>
+                        </div>
+                        <div class="side-pane-open-tab-content">
+                            <div class="side-pane-launcher-profile" hidden>
+                                <button type="button" class="side-pane-launcher-avatar">
+                                    <img alt="" draggable="false">
+                                    <span class="side-pane-launcher-avatar-edit" aria-hidden="true"><span class="vcp-ui-icon">edit</span></span>
+                                </button>
+                                <input type="text" class="side-pane-launcher-name" aria-label="名称" autocomplete="off" spellcheck="false" readonly>
+                            </div>
+                            <div class="side-pane-launcher-tabs" role="tablist" aria-label="新标签页分类" hidden>
+                                <button type="button" class="side-pane-launcher-tab" role="tab" data-launcher-tab="tools" aria-selected="true">工具</button>
+                                <button type="button" class="side-pane-launcher-tab" role="tab" data-launcher-tab="apps" aria-selected="false">应用</button>
+                                <button type="button" class="side-pane-launcher-tab" role="tab" data-launcher-tab="notifications" aria-selected="false">通知<span class="side-pane-launcher-tab-status" data-status="unknown" aria-hidden="true"></span></button>
+                            </div>
+                            <section class="side-pane-launcher-section" data-launcher-section="tools" role="tabpanel" aria-label="工具">
+                                <div class="side-pane-launcher-group" data-launcher-group="tools">
+                                    <h3 class="side-pane-launcher-group-title">工具</h3>
+                                    <div class="side-pane-open-tab-list"></div>
+                                </div>
+                                <div class="side-pane-launcher-group" data-launcher-group="notifications" hidden>
+                                    <h3 class="side-pane-launcher-group-title">通知</h3>
+                                    <button type="button" class="side-pane-launcher-notice" data-status="unknown">
+                                        <span class="side-pane-launcher-notice-icon" aria-hidden="true">
+                                            <span class="vcp-ui-icon">notifications</span>
+                                            <span class="side-pane-launcher-notice-dot"></span>
+                                        </span>
+                                        <span class="side-pane-launcher-notice-body">
+                                            <span class="side-pane-launcher-notice-title">VCPLog 未连接</span>
+                                            <span class="side-pane-launcher-notice-meta">暂无待处理</span>
+                                        </span>
+                                        <span class="vcp-ui-icon side-pane-launcher-notice-chevron" aria-hidden="true">chevron_right</span>
+                                    </button>
+                                </div>
+                                <div class="side-pane-launcher-group" data-launcher-group="recommended" hidden>
+                                    <div class="side-pane-launcher-group-header">
+                                        <h3 class="side-pane-launcher-group-title">推荐</h3>
+                                        <button type="button" class="side-pane-launcher-group-action" title="选择推荐的应用" aria-label="选择推荐的应用" hidden>
+                                            <span class="vcp-ui-icon" aria-hidden="true">settings</span>
+                                        </button>
+                                    </div>
+                                    <div class="side-pane-launcher-recommended-row"></div>
+                                </div>
+                            </section>
+                            <section class="side-pane-launcher-section" data-launcher-section="apps" role="tabpanel" aria-label="应用" hidden>
+                                <div class="side-pane-launcher-app-grid"></div>
+                            </section>
+                            <section class="side-pane-launcher-section" data-launcher-section="notifications" role="tabpanel" aria-label="通知" hidden>
+                  <aside class="notifications-sidebar vcp-ui-scope" id="notificationsSidebar">
+            <!-- 连接状态显示在新标签页的“通知”分类上；这里只留给读屏与旧代码引用 -->
+            <div class="notifications-status-host">
+                <div class="notifications-status" id="vcpLogConnectionStatus" data-status="unknown" role="status" aria-live="polite">
+                    <span class="notifications-status-dot" aria-hidden="true"></span>
+                    <span class="notifications-status-text">VCPLog: 未连接</span>
+                </div>
+            </div>
+            <div class="notification-pending-banner" id="notificationPendingBanner" role="region" aria-label="待审批" hidden>
+                <button type="button" class="notification-pending-summary" data-action="jump-next"
+                    title="定位到下一个待审批" aria-label="定位到下一个待审批">
+                    <span class="vcp-ui-icon" aria-hidden="true">gpp_maybe</span>
+                    <span class="notification-pending-text"><strong data-role="pending-count">0</strong> 项待审批</span>
+                    <span class="vcp-ui-icon notification-pending-jump" aria-hidden="true">keyboard_arrow_down</span>
+                </button>
+                <div class="notification-pending-actions">
+                    <button type="button" class="notification-pending-btn is-reject" data-action="reject-all"
+                        title="拒绝全部待审批（需再点一次确认）"><span data-role="label">全部拒绝</span></button>
+                    <button type="button" class="notification-pending-btn is-approve" data-action="approve-all"
+                        title="允许全部待审批（需再点一次确认；含内容变更的请求需逐条审计）"><span data-role="label">全部允许</span></button>
+                </div>
+            </div>
+            <div class="notification-toolbar" id="notificationToolbar" role="group" aria-label="筛选通知">
+                <button type="button" class="notification-chip" data-filter="all" aria-pressed="true">全部<span class="notification-chip-count"></span></button>
+                <button type="button" class="notification-chip" data-filter="pending" aria-pressed="false">待审批<span class="notification-chip-count"></span></button>
+                <button type="button" class="notification-chip" data-filter="info" aria-pressed="false">通知<span class="notification-chip-count"></span></button>
+                <button type="button" class="notification-chip" data-filter="error" aria-pressed="false">错误<span class="notification-chip-count"></span></button>
+                <button type="button" class="notification-chip" data-filter="resolved" aria-pressed="false">已处理<span class="notification-chip-count"></span></button>
+                <div class="notification-toolbar-controls">
+                    <button id="nextUiNotificationClear" class="notification-toolbar-clear" type="button"
+                        title="清空通知（保留待审批）" aria-label="清空通知">
+                        <span class="vcp-ui-icon" aria-hidden="true">delete_sweep</span>
+                    </button>
+                    <button id="nextUiNotificationFilterShortcut" class="notification-toolbar-filter" type="button"
+                        title="通知过滤：已关闭（左键切换开关，右键打开过滤规则）"
+                        aria-label="切换通知过滤（当前已关闭）" aria-pressed="false">
+                        <span class="vcp-ui-icon" aria-hidden="true">filter</span>
+                    </button>
+                    <div class="next-ui-notification-actions">
+                        <button id="nextUiNotificationMenuBtn" class="next-ui-notification-menu-trigger" type="button"
+                            title="通知选项" aria-label="通知选项" aria-haspopup="menu"
+                            aria-controls="nextUiNotificationMenu" aria-expanded="false">
+                            <svg class="lucide lucide-ellipsis-vertical" viewBox="0 0 24 24" fill="none"
+                                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                aria-hidden="true">
+                                <circle cx="12" cy="12" r="1"></circle>
+                                <circle cx="12" cy="5" r="1"></circle>
+                                <circle cx="12" cy="19" r="1"></circle>
+                            </svg>
+                        </button>
+                        <div id="nextUiNotificationMenu" class="next-ui-notification-menu" role="menu"
+                            aria-label="通知选项" hidden>
+                            <button id="nextUiNotificationFilterToggle" class="next-ui-notification-menu-item"
+                                type="button" role="menuitemcheckbox" aria-checked="false"
+                                title="切换通知过滤模式">
+                                <span class="vcp-ui-icon" aria-hidden="true">list_filter</span>
+                                <span>过滤模式</span>
+                                <span id="nextUiNotificationFilterState" class="next-ui-notification-menu-state">关闭</span>
+                            </button>
+                            <button id="nextUiNotificationSettings" class="next-ui-notification-menu-item"
+                                type="button" role="menuitem" title="打开通知栏行为设置">
+                                <span class="vcp-ui-icon" aria-hidden="true">settings</span>
+                                <span>通知栏设置</span>
+                            </button>
                         </div>
                     </div>
+                </div>
+            </div>
+            <ul class="notifications-list" id="notificationsList">
+            </ul>
+            <div id="inviteAgentButtonsContainer" class="invite-agent-buttons-container" hidden>
+                <!-- 邀请发言按钮将由 JavaScript 动态填充到这里 -->
+            </div>
+            <div id="vchatAppTray" class="notes-section">
+                <div class="notification-dock-links" role="group" aria-label="通知相关快捷入口">
+                    <button id="nextUiNotificationForum" class="notification-dock-btn" type="button" title="打开论坛" aria-label="打开论坛">
+                        <span class="vcp-ui-icon" aria-hidden="true">forum</span>
+                    </button>
+                    <button id="nextUiNotificationMemo" class="notification-dock-btn" type="button" title="打开记忆" aria-label="打开记忆">
+                        <span class="vcp-ui-icon" aria-hidden="true">sticky_note_2</span>
+                    </button>
+                    <button id="nextUiNotificationLog" class="notification-dock-btn" type="button" title="打开 VCP 日志" aria-label="打开 VCP 日志">
+                        <span class="vcp-ui-icon" aria-hidden="true">scroll_text</span>
+                    </button>
+                    <button id="nextUiNotificationObserver" class="notification-dock-btn" type="button" title="打开 VCP 监听" aria-label="打开 VCP 监听">
+                        <span class="vcp-ui-icon" aria-hidden="true">activity</span>
+                    </button>
+                </div>
+                <span class="notification-dock-sep" aria-hidden="true"></span>
+                <div id="appTrayPinnedApps" class="app-tray-pinned-apps"></div>
+                <button id="appTrayMoreBtn" class="app-tray-more-btn" type="button"
+                    aria-label="更多应用" aria-controls="appTrayDrawer" aria-expanded="false" aria-haspopup="true"
+                    data-tooltip="更多应用">
+                    <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 18px" aria-hidden="true">ellipsis</span>
+                </button>
+                <div id="appTrayDrawer" class="app-tray-drawer" role="region" aria-label="全部应用" aria-hidden="true">
+                    <div class="app-tray-drawer-header">
+                        <span class="app-tray-drawer-title">全部应用</span>
+                        <div class="app-tray-drawer-actions">
+                            <button id="appTraySettingsBtn" class="app-tray-settings-btn" type="button"
+                                title="设置托盘显示的按钮" aria-label="设置托盘显示的按钮">
+                                <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 16px" aria-hidden="true">settings</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="appTrayDrawerGrid" class="app-tray-drawer-grid"></div>
+                </div>
+            </div>
+          </aside>
+                            </section>
+                        </div>
+                    </div>
+                </section>
+            </div>
+          </aside>
+        </section>
+    </div>
 
-                    <button type="submit" style="margin-top: 20px;">保存全局设置</button>
-                </form>
+    <div id="modal-container"></div>
+    <template id="globalSettingsModalTemplate">
+        <div class="modal modal-floating-nonmodal vcp-ui-scope" id="globalSettingsModal" aria-modal="false">
+            <div class="modal-content vcp-settings-source-panel">
+                <button class="close-button" type="button" aria-label="关闭全局设置">×</button>
+                <h2 class="vcp-settings-source-title">全局设置</h2>
+
+                <div class="vcp-settings-source-layout">
+                    <!-- 左侧导航菜单 -->
+                    <nav class="vcp-settings-source-nav" data-settings-sections='[{"value":"user-identity","label":"用户身份"},{"value":"server-connection","label":"服务器连接"},{"value":"jev-service","label":"Jev 服务"},{"value":"appearance-settings","label":"界面与外观"},{"value":"render-settings","label":"消息渲染"},{"value":"selection-assistant","label":"划词助手"},{"value":"voice-settings","label":"语音设置"},{"value":"advanced-features","label":"高级功能"},{"value":"workspace-management","label":"工作区管理"},{"value":"quick-actions","label":"快捷操作"}]'>
+                        <template class="vcp-settings-source-list">
+                            <li class="vcp-settings-source-item active" data-section="user-identity">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">user</span>
+                                <span>用户身份</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="server-connection">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">server</span>
+                                <span>服务器连接</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="appearance-settings">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">palette</span>
+                                <span>界面与外观</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="render-settings">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">settings</span>
+                                <span>消息渲染</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="selection-assistant">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">square-pen</span>
+                                <span>划词助手</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="voice-settings">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">mic</span>
+                                <span>语音设置</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="advanced-features">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">layers</span>
+                                <span>高级功能</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="workspace-management">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">folder</span>
+                                <span>工作区管理</span>
+                            </li>
+                            <li class="vcp-settings-source-item" data-section="quick-actions">
+                                <span class="vcp-ui-icon settings-nav-icon" aria-hidden="true">zap</span>
+                                <span>快捷操作</span>
+                            </li>
+                        </template>
+                    </nav>
+
+                    <!-- 右侧内容区域 -->
+                    <div class="vcp-settings-source-content">
+                        <!-- No `action`/`method` is set, so a native submit would
+                             navigate the renderer and reload the whole app.
+                             `onsubmit` is the last line of defence against the
+                             race described in `bindGlobalSettingsModal()`: if the
+                             template is swapped before the delegated submit
+                             listener is bound, autosave still calls
+                             `requestSubmit()` and would otherwise fall through to
+                             a full page navigation. Inline handlers run before
+                             delegated listeners but do not stop propagation, so
+                             the real save listener still receives the event. -->
+                        <form id="globalSettingsForm" onsubmit="return false">
+                            <!-- 八个设置分区的内容全部由 modules/settings/schema/* 声明、
+                                 modules/settings/render/field-renderer.js 编译渲染；
+                                 schema-surface 在 enhanceGlobalSettings 进管线前原地替换。
+                                 分区壳保留 id 与 data-settings-section-key，供导航与
+                                 section-ownership 定位。 -->
+                            <div class="settings-section active" id="section-user-identity" data-settings-section-key="user-identity"></div>
+                            <div class="settings-section" id="section-server-connection" data-settings-section-key="server-connection"></div>
+                            <div class="settings-section" id="section-jev-service" data-settings-section-key="jev-service"></div>
+                            <div class="settings-section" id="section-appearance-settings" data-settings-section-key="appearance-settings"></div>
+                            <div class="settings-section" id="section-render-settings" data-settings-section-key="render-settings"></div>
+                            <div class="settings-section" id="section-selection-assistant" data-settings-section-key="selection-assistant"></div>
+                            <div class="settings-section" id="section-voice-settings" data-settings-section-key="voice-settings"></div>
+                            <div class="settings-section" id="section-advanced-features" data-settings-section-key="advanced-features"></div>
+                            <div class="settings-section" id="section-workspace-management" data-settings-section-key="workspace-management"></div>
+                            <div class="settings-section" id="section-quick-actions" data-settings-section-key="quick-actions"></div>
+
+                        </form>
+                    </div>
+
+                </div>
             </div>
         </div>
     </template>
 
     <template id="avatarCropperModalTemplate">
-        <div class="modal" id="avatarCropperModal">
-            <div class="modal-content" style="max-width: 420px;"> <!-- Adjusted width for cropper -->
-                <span class="close-button" onclick="uiHelperFunctions.closeModal('avatarCropperModal'); document.getElementById('agentAvatarInput').value = ''; if(document.getElementById('userAvatarInput')) document.getElementById('userAvatarInput').value = '';">&times;</span>
+        <div class="modal vcp-ui-scope" id="avatarCropperModal">
+            <div class="modal-content avatar-cropper-modal-content">
+                <span class="close-button"
+                    onclick="uiHelperFunctions.closeModal('avatarCropperModal'); document.getElementById('agentAvatarInput').value = ''; if(document.getElementById('userAvatarInput')) document.getElementById('userAvatarInput').value = '';">&times;</span>
                 <h2>裁剪头像</h2>
-                <div id="avatarCropperContainer" style="width: 360px; height: 360px; margin: 10px auto; position: relative; border: 1px solid var(--border-color); overflow: hidden; background-color: #ccc;">
+                <div id="avatarCropperContainer" class="avatar-cropper-stage">
                     <!-- Canvas for the image -->
                     <canvas id="avatarCanvas" width="360" height="360"></canvas>
                     <!-- Div for the circular overlay -->
-                    <div id="avatarCropOverlay" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; cursor: grab;">
-                        <svg width="100%" height="100%" viewBox="0 0 360 360" style="pointer-events: none;"> <!-- SVG itself non-interactive -->
+                    <div id="avatarCropOverlay" class="avatar-cropper-overlay">
+                        <svg class="avatar-cropper-overlay-svg" width="100%" height="100%" viewBox="0 0 360 360">
+                            <!-- SVG itself non-interactive -->
                             <defs>
                                 <mask id="circleMask">
-                                    <rect width="360" height="360" fill="white"/>
-                                    <circle id="cropCircle" cx="180" cy="180" r="100" fill="black"/>
+                                    <rect width="360" height="360" fill="white" />
+                                    <circle id="cropCircle" cx="180" cy="180" r="100" fill="black" />
                                 </mask>
                             </defs>
-                            <rect width="360" height="360" fill="rgba(0,0,0,0.5)" mask="url(#circleMask)"/>
-                            <circle id="cropCircleBorder" cx="180" cy="180" r="100" fill="none" stroke="rgba(255,255,255,0.7)" stroke-width="2" stroke-dasharray="5,5"/>
+                            <rect width="360" height="360" fill="rgba(0,0,0,0.5)" mask="url(#circleMask)" />
+                            <circle id="cropCircleBorder" cx="180" cy="180" r="100" fill="none"
+                                stroke="rgba(255,255,255,0.7)" stroke-width="2" stroke-dasharray="5,5" />
                         </svg>
                     </div>
                 </div>
-                <div style="text-align: center; margin-top: 0px; margin-bottom:15px; font-size: 0.9em; color: var(--secondary-text);"><small>使用鼠标滚轮缩放, 拖动选区</small></div>
-                <div class="form-actions" style="margin-top: 10px;">
-                    <button type="button" id="cancelCropBtn" class="sidebar-button" style="background-color: var(--button-bg); color: var(--primary-text);">取消</button>
-                    <button type="button" id="confirmCropBtn" class="sidebar-button" style="background-color: var(--user-bubble-bg); color: white;">确认裁剪</button>
+                <div class="avatar-cropper-help">
+                    <small>使用鼠标滚轮缩放, 拖动选区</small></div>
+                <div class="form-actions avatar-cropper-actions">
+                    <button type="button" id="cancelCropBtn" class="sidebar-button avatar-cropper-cancel">取消</button>
+                    <button type="button" id="confirmCropBtn" class="sidebar-button avatar-cropper-confirm">确认裁剪</button>
                 </div>
             </div>
         </div>
     </template>
 
     <template id="createGroupModalTemplate">
-        <div class="modal" id="createGroupModal">
+        <div class="modal vcp-ui-scope" id="createGroupModal">
             <div class="modal-content">
                 <span class="close-button" onclick="uiHelperFunctions.closeModal('createGroupModal')">×</span>
                 <h2>创建新群组</h2>
@@ -753,7 +948,8 @@
                         <input type="text" id="newGroupNameInput" name="groupName" placeholder="请输入群组名称" required>
                     </div>
                     <div class="form-actions">
-                        <button type="button" class="button-secondary" onclick="uiHelperFunctions.closeModal('createGroupModal')">取消</button>
+                        <button type="button" class="button-secondary"
+                            onclick="uiHelperFunctions.closeModal('createGroupModal')">取消</button>
                         <button type="submit" class="button-primary">创建</button>
                     </div>
                 </form>
@@ -762,16 +958,14 @@
     </template>
 
     <template id="modelSelectModalTemplate">
-        <div class="modal" id="modelSelectModal">
+        <div class="modal vcp-ui-scope" id="modelSelectModal">
             <div class="modal-content">
                 <span class="close-button" onclick="uiHelperFunctions.closeModal('modelSelectModal')">×</span>
                 <h2>选择模型</h2>
                 <div class="model-search-container">
                     <input type="text" id="modelSearchInput" placeholder="搜索模型..." class="model-search-input">
                     <button type="button" id="refreshModelsBtn" class="small-button" title="刷新模型列表">
-                        <svg data-slot="icon" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="16" height="16">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 11.667 0l3.181-3.183m-4.991-2.691v-2.985h-4.992v2.985h4.992Zm-4.993 0v4.992h4.992v-4.992h-4.992Z"></path>
-                        </svg>
+                        <span class="vcp-ui-icon" style="--vcp-ui-icon-size: 16px" aria-hidden="true">list-restart</span>
                     </button>
                 </div>
                 <ul id="modelList" class="model-list">
@@ -782,28 +976,31 @@
     </template>
 
     <template id="globalSearchModalTemplate">
-        <div id="global-search-modal" class="search-modal-overlay" style="display: none;">
-            <div class="search-modal-content">
-                <div class="search-modal-header">
-                    <h3>全局搜索</h3>
-                    <button id="global-search-close-button" class="search-modal-close-button">&times;</button>
-                </div>
-                <div class="search-modal-body">
-                    <div class="search-controls">
-                        <select id="global-search-agent-select" class="search-agent-select">
-                            <option value="all">所有助手和群组</option>
-                        </select>
+        <div id="globalSearchModal">
+            <div id="global-search-modal" class="search-modal-overlay vcp-ui-scope" style="display: none;">
+                <div class="search-modal-content">
+                    <div class="search-modal-header">
+                        <h3>全局搜索</h3>
+                        <button id="global-search-close-button" class="search-modal-close-button">&times;</button>
                     </div>
-                    <textarea id="global-search-input" placeholder="搜索聊天记录 (Ctrl+F)...&#10;支持多行搜索，Ctrl+Enter 或 Shift+Enter 执行搜索" rows="3"></textarea>
-                    <div id="global-search-results"></div>
-                    <div id="global-search-pagination"></div>
+                    <div class="search-modal-body">
+                        <div class="search-controls">
+                            <select id="global-search-agent-select" class="search-agent-select">
+                                <option value="all">所有助手和群组</option>
+                            </select>
+                        </div>
+                        <textarea id="global-search-input"
+                            placeholder="搜索聊天记录 (Ctrl+F)...&#10;支持多行搜索，Ctrl+Enter 或 Shift+Enter 执行搜索" rows="3"></textarea>
+                        <div id="global-search-results"></div>
+                        <div id="global-search-pagination"></div>
+                    </div>
                 </div>
             </div>
         </div>
     </template>
 
     <template id="forwardMessageModalTemplate">
-        <div class="modal" id="forwardMessageModal">
+        <div class="modal vcp-ui-scope" id="forwardMessageModal">
             <div class="modal-content">
                 <span class="close-button" onclick="uiHelperFunctions.closeModal('forwardMessageModal')">×</span>
                 <h2>转发消息</h2>
@@ -820,7 +1017,8 @@
                         <textarea id="forwardAdditionalComment" rows="3" placeholder="例如：你怎么看？"></textarea>
                     </div>
                     <div class="form-actions">
-                        <button type="button" class="button-secondary" onclick="uiHelperFunctions.closeModal('forwardMessageModal')">取消</button>
+                        <button type="button" class="button-secondary"
+                            onclick="uiHelperFunctions.closeModal('forwardMessageModal')">取消</button>
                         <button type="button" id="confirmForwardBtn" class="button-primary">确认转发</button>
                     </div>
                 </div>
@@ -829,10 +1027,10 @@
     </template>
 
     <template id="regexRuleModalTemplate">
-        <div class="modal" id="regexRuleModal">
+        <div class="modal vcp-ui-scope" id="regexRuleModal" role="dialog" aria-modal="true" aria-labelledby="regexRuleModalTitle" tabindex="-1">
             <div class="modal-content">
-                <span class="close-button" id="closeRegexRuleModal">×</span>
-                <h2>编辑正则表达式规则</h2>
+                <button type="button" class="close-button" id="closeRegexRuleModal" aria-label="关闭">&times;</button>
+                <h2 id="regexRuleModalTitle">编辑正则表达式规则</h2>
                 <form id="regexRuleForm">
                     <input type="hidden" id="editingRegexRuleId">
 
@@ -843,7 +1041,8 @@
 
                     <div>
                         <label for="regexRuleFind">查找内容 (正则表达式):</label>
-                        <textarea id="regexRuleFind" name="findPattern" rows="3" placeholder="例如：/\[VCP.*?\]/g"></textarea>
+                        <textarea id="regexRuleFind" name="findPattern" rows="3"
+                            placeholder="例如：/\[VCP.*?\]/g"></textarea>
                     </div>
 
                     <div>
@@ -869,7 +1068,7 @@
                                 <input type="checkbox" id="applyToContext"> 应用于AI上下文
                             </label>
                         </div>
-                        <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
+                        <small class="regex-modal-hint">
                             提示：可以同时勾选两项，或只勾选其中一项实现特定效果
                         </small>
                     </div>
@@ -898,139 +1097,398 @@
     </template>
 
     <template id="filterRulesModalTemplate">
-        <div class="modal" id="filterRulesModal">
-            <div class="modal-content" style="max-width: 800px; max-height: 80vh; overflow-y: auto;">
+        <div class="modal modal-floating-nonmodal vcp-ui-scope" id="filterRulesModal">
+            <div class="modal-content">
                 <span class="close-button" id="closeFilterRulesModal">×</span>
-                <h2>过滤规则设置</h2>
+                <h2>通知栏行为设置</h2>
+                <div class="floating-modal-body">
+                    <section class="notification-behavior-section">
+                        <div class="notification-behavior-section-heading">
+                            <div>
+                                <h3>通知折叠</h3>
+                                <p>普通通知只显示单行标题；分布式服务器、VCP 连接及工具审核请求保持完整。通知栏中可右键单条通知展开。</p>
+                            </div>
+                        </div>
+                        <div class="notification-collapse-options">
+                            <label><input type="checkbox" id="collapseFloatingNotifications"> 折叠悬浮通知</label>
+                            <label><input type="checkbox" id="collapsePanelNotifications"> 折叠通知栏通知</label>
+                        </div>
+                    </section>
 
-                <div class="filter-rules-header" style="margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; gap: 15px;">
-                    <div style="display: flex; align-items: center; gap: 8px; flex: 0 1 auto;">
-                        <span style="font-weight: 500; color: var(--secondary-text); white-space: nowrap;">当前状态:</span>
-                        <span id="filterStatus" style="color: var(--text-secondary); font-size: 0.95em; white-space: nowrap;"></span>
+                    <section class="notification-behavior-section">
+                        <div class="notification-behavior-section-heading">
+                            <div>
+                                <h3>通知过滤规则</h3>
+                                <p>控制悬浮通知是否显示，以及每类通知的停留时间。</p>
+                            </div>
+                            <button type="button" id="addFilterRuleBtn" class="sidebar-button small-button"
+                                style="width: 130px; flex-shrink: 0;">添加过滤规则</button>
+                        </div>
+
+                        <div class="filter-rules-header"
+                            style="margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; gap: 15px;">
+                            <div style="display: flex; align-items: center; gap: 8px; flex: 0 1 auto;">
+                                <span style="font-weight: 500; color: var(--secondary-text); white-space: nowrap;">过滤状态:</span>
+                                <span id="filterStatus"
+                                    style="color: var(--text-secondary); font-size: 0.95em; white-space: nowrap;"></span>
+                            </div>
+                        </div>
+
+                        <div id="filterRulesList" class="filter-rules-list">
+                            <!-- 过滤规则将在这里动态显示 -->
+                        </div>
+                    </section>
+
+                    <section class="notification-behavior-section">
+                        <div class="notification-behavior-section-heading">
+                            <div>
+                                <h3>工具调用默认允许</h3>
+                                <p>命中规则的工具审核请求会自动发送“允许”，无需手动点击通知里的允许/拒绝按钮。</p>
+                            </div>
+                            <button type="button" id="addToolAutoApprovalRuleBtn" class="sidebar-button small-button"
+                                style="width: 150px; flex-shrink: 0;">添加允许工具</button>
+                        </div>
+
+                        <div class="filter-rules-header"
+                            style="margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; gap: 15px;">
+                            <div style="display: flex; align-items: center; gap: 8px; flex: 0 1 auto;">
+                                <span style="font-weight: 500; color: var(--secondary-text); white-space: nowrap;">默认允许状态:</span>
+                                <span id="toolAutoApprovalStatus"
+                                    style="color: var(--text-secondary); font-size: 0.95em; white-space: nowrap;"></span>
+                            </div>
+                            <label for="toolAutoApprovalEnabled" class="notification-behavior-toggle">
+                                <input type="checkbox" id="toolAutoApprovalEnabled">
+                                启用工具默认允许
+                            </label>
+                        </div>
+
+                        <div id="toolAutoApprovalRulesList" class="filter-rules-list">
+                            <!-- 工具默认允许规则将在这里动态显示 -->
+                        </div>
+                    </section>
+
+                    <div style="margin-top: 20px; padding-top: 15px; border-top: 1px solid var(--border-color);">
+                        <div style="font-size: 0.9em; color: var(--text-secondary);">
+                            <p><strong>使用说明：</strong></p>
+                            <p>• <strong>过滤总开关关闭：</strong>显示所有通知</p>
+                            <p>• <strong>过滤总开关开启：</strong>只显示白名单规则匹配的消息，其他消息都被过滤掉</p>
+                            <p>• <strong>工具默认允许：</strong>仅自动允许命中规则的审核请求，不会自动拒绝未命中的请求</p>
+                            <p>• <strong>安全提示：</strong>建议只为低风险、参数可控的工具添加默认允许规则</p>
+                        </div>
                     </div>
-                    <button type="button" id="addFilterRuleBtn" class="sidebar-button small-button" style="width: 130px; flex-shrink: 0; margin-left: auto;">添加过滤规则</button>
                 </div>
-
-                <div id="filterRulesList" class="filter-rules-list">
-                    <!-- 过滤规则将在这里动态显示 -->
-                </div>
-
-                <div style="margin-top: 20px; padding-top: 15px; border-top: 1px solid var(--border-color);">
-                    <div style="font-size: 0.9em; color: var(--text-secondary);">
-                        <p><strong>使用说明：</strong></p>
-                        <p>• <strong>过滤总开关关闭：</strong>显示所有通知</p>
-                        <p>• <strong>过滤总开关开启：</strong>只显示白名单规则匹配的消息，其他消息都被过滤掉</p>
-                        <p>• <strong>停留时间：</strong>可设置每条规则对应的通知显示时长，支持永久显示</p>
-                    </div>
-                </div>
+                <span class="floating-resize-handle" aria-hidden="true" title="拖动调整窗口大小"></span>
             </div>
         </div>
     </template>
 
     <template id="filterRuleEditorModalTemplate">
-        <div class="modal" id="filterRuleEditorModal">
+        <div class="modal modal-floating-nonmodal vcp-ui-scope" id="filterRuleEditorModal">
             <div class="modal-content">
                 <span class="close-button" id="closeFilterRuleEditorModal">×</span>
                 <h2 id="filterRuleEditorTitle">添加过滤规则</h2>
-                <form id="filterRuleEditorForm">
-                    <input type="hidden" id="editingFilterRuleId">
+                <div class="floating-modal-body">
+                    <form id="filterRuleEditorForm">
+                        <input type="hidden" id="editingFilterRuleId">
 
-                    <div>
-                        <label for="filterRuleName">规则名称:</label>
-                        <input type="text" id="filterRuleName" name="name" placeholder="例如：系统消息过滤" required>
-                    </div>
+                        <div>
+                            <label for="filterRuleName">规则名称:</label>
+                            <input type="text" id="filterRuleName" name="name" placeholder="例如：系统消息过滤" required>
+                        </div>
 
-                    <div class="form-fieldset">
-                        <label>规则类型:</label>
-                        <div class="radio-group">
-                            <label for="ruleTypeWhitelist" style="display: flex; align-items: center; gap: 5px;">
-                                <input type="radio" id="ruleTypeWhitelist" name="ruleType" value="whitelist" checked>
-                                白名单（总是显示匹配的消息）
+                        <div class="form-fieldset">
+                            <label>规则类型:</label>
+                            <div class="radio-group">
+                                <label for="ruleTypeWhitelist" style="display: flex; align-items: center; gap: 5px;">
+                                    <input type="radio" id="ruleTypeWhitelist" name="ruleType" value="whitelist" checked>
+                                    白名单（总是显示匹配的消息）
+                                </label>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="filterRulePattern">匹配模式:</label>
+                            <input type="text" id="filterRulePattern" name="pattern" placeholder="消息标题中包含的关键字或正则表达式"
+                                required>
+                            <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
+                                支持简单的关键字匹配或正则表达式（无需/包围）
+                            </small>
+                        </div>
+
+                        <div class="form-fieldset">
+                            <label>匹配位置:</label>
+                            <div class="checkbox-group">
+                                <label><input type="checkbox" name="matchPosition" value="start"> 标题开头</label>
+                                <label><input type="checkbox" name="matchPosition" value="end"> 标题结尾</label>
+                                <label><input type="checkbox" name="matchPosition" value="contain"> 标题包含</label>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="filterRuleDuration">消息停留时间（秒）:</label>
+                            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                                <input type="number" id="filterRuleDuration" name="duration" min="0" max="300" value="7"
+                                    style="width: 80px;"
+                                    oninput="this.value = Math.max(0, Math.min(300, parseInt(this.value) || 0))">
+                                <span>秒</span>
+                                <label for="filterRuleDurationInfinite"
+                                    style="display: flex; align-items: center; gap: 5px;">
+                                    <input type="checkbox" id="filterRuleDurationInfinite" name="durationInfinite">
+                                    永久显示（不自动消失）
+                                </label>
+                            </div>
+                            <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
+                                设为0表示立即消失，1-300秒表示停留指定时间后消失，勾选永久显示则不自动消失
+                            </small>
+                        </div>
+
+                        <div class="form-fieldset">
+                            <label for="filterRuleEnabled" style="display: flex; align-items: center; gap: 5px;">
+                                <input type="checkbox" id="filterRuleEnabled" name="enabled" checked>
+                                启用此规则
                             </label>
                         </div>
-                    </div>
 
-                    <div>
-                        <label for="filterRulePattern">匹配模式:</label>
-                        <input type="text" id="filterRulePattern" name="pattern" placeholder="消息标题中包含的关键字或正则表达式" required>
-                        <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
-                            支持简单的关键字匹配或正则表达式（无需/包围）
-                        </small>
-                    </div>
-
-                    <div class="form-fieldset">
-                        <label>匹配位置:</label>
-                        <div class="checkbox-group">
-                            <label><input type="checkbox" name="matchPosition" value="start"> 标题开头</label>
-                            <label><input type="checkbox" name="matchPosition" value="end"> 标题结尾</label>
-                            <label><input type="checkbox" name="matchPosition" value="contain"> 标题包含</label>
+                        <div class="form-actions">
+                            <button type="button" id="cancelFilterRuleEditor" class="button-secondary">取消</button>
+                            <button type="submit" class="button-primary">保存规则</button>
                         </div>
-                    </div>
+                    </form>
+                </div>
+                <span class="floating-resize-handle" aria-hidden="true" title="拖动调整窗口大小"></span>
+            </div>
+        </div>
+    </template>
 
-                    <div>
-                        <label for="filterRuleDuration">消息停留时间（秒）:</label>
-                        <div style="display: flex; align-items: center; gap: 10px;">
-                            <input type="number" id="filterRuleDuration" name="duration" min="0" max="300" value="7" style="width: 80px;" oninput="this.value = Math.max(0, Math.min(300, parseInt(this.value) || 0))">
-                            <span>秒</span>
-                            <label for="filterRuleDurationInfinite" style="display: flex; align-items: center; gap: 5px;">
-                                <input type="checkbox" id="filterRuleDurationInfinite" name="durationInfinite">
-                                永久显示（不自动消失）
+    <template id="toolAutoApprovalRuleEditorModalTemplate">
+        <div class="modal modal-floating-nonmodal vcp-ui-scope" id="toolAutoApprovalRuleEditorModal">
+            <div class="modal-content">
+                <span class="close-button" id="closeToolAutoApprovalRuleEditorModal">×</span>
+                <h2 id="toolAutoApprovalRuleEditorTitle">添加默认允许工具</h2>
+                <div class="floating-modal-body">
+                    <form id="toolAutoApprovalRuleEditorForm">
+                        <input type="hidden" id="editingToolAutoApprovalRuleId">
+
+                        <div>
+                            <label for="toolAutoApprovalRuleName">规则名称:</label>
+                            <input type="text" id="toolAutoApprovalRuleName" name="name" placeholder="例如：允许 DailyNote" required>
+                        </div>
+
+                        <div>
+                            <label for="toolAutoApprovalPattern">工具名称匹配:</label>
+                            <input type="text" id="toolAutoApprovalPattern" name="toolPattern" placeholder="例如：DailyNote 或 FileOperator" required>
+                            <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
+                                匹配审核请求中的 toolName 字段。
+                            </small>
+                        </div>
+
+                        <div>
+                            <label for="toolAutoApprovalMatchMode">匹配方式:</label>
+                            <select id="toolAutoApprovalMatchMode" name="matchMode">
+                                <option value="contain">包含关键字</option>
+                                <option value="exact">完全匹配</option>
+                                <option value="regex">正则表达式</option>
+                            </select>
+                        </div>
+
+                        <div>
+                            <label for="toolAutoApprovalDescription">说明（可选）:</label>
+                            <textarea id="toolAutoApprovalDescription" name="description" rows="2"
+                                placeholder="例如：只允许写入日记的低风险工具"></textarea>
+                        </div>
+
+                        <div class="form-fieldset">
+                            <label for="toolAutoApprovalRuleEnabled" style="display: flex; align-items: center; gap: 5px;">
+                                <input type="checkbox" id="toolAutoApprovalRuleEnabled" name="enabled" checked>
+                                启用此默认允许规则
                             </label>
                         </div>
-                        <small style="color: var(--text-secondary); margin-top: 5px; display: block;">
-                            设为0表示立即消失，1-300秒表示停留指定时间后消失，勾选永久显示则不自动消失
-                        </small>
-                    </div>
 
-                    <div class="form-fieldset">
-                        <label for="filterRuleEnabled" style="display: flex; align-items: center; gap: 5px;">
-                            <input type="checkbox" id="filterRuleEnabled" name="enabled" checked>
-                            启用此规则
-                        </label>
-                    </div>
+                        <div class="form-actions">
+                            <button type="button" id="cancelToolAutoApprovalRuleEditor" class="button-secondary">取消</button>
+                            <button type="submit" class="button-primary">保存规则</button>
+                        </div>
+                    </form>
+                </div>
+                <span class="floating-resize-handle" aria-hidden="true" title="拖动调整窗口大小"></span>
+            </div>
+        </div>
+    </template>
 
-                    <div class="form-actions">
-                        <button type="button" id="cancelFilterRuleEditor" class="button-secondary">取消</button>
-                        <button type="submit" class="button-primary">保存规则</button>
+    <template id="toolChangeAuditModalTemplate">
+        <div class="modal vcp-ui-scope tool-change-audit-modal" id="toolChangeAuditModal"
+            role="dialog" aria-modal="true" aria-labelledby="toolChangeAuditTitle" tabindex="-1">
+            <div class="modal-content tool-change-audit-modal-content">
+                <header class="tool-change-audit-header">
+                    <div>
+                        <span class="tool-change-audit-eyebrow">TOOL CHANGE REVIEW</span>
+                        <h2 id="toolChangeAuditTitle">工具变更审计</h2>
                     </div>
-                </form>
+                    <div class="tool-change-audit-header-actions">
+                        <button type="button" class="tool-change-audit-wrap-toggle" id="toolChangeAuditWrapToggle"
+                            aria-pressed="false" title="切换代码与差异内容的自动换行">
+                            <span class="vcp-ui-icon" aria-hidden="true">wrap-text</span>
+                            <span>自动换行</span>
+                        </button>
+                        <span class="tool-change-audit-status" id="toolChangeAuditStatus">等待审核</span>
+                        <button class="tool-change-audit-close" id="closeToolChangeAuditModal"
+                            type="button" aria-label="关闭变更审计" title="关闭变更审计">
+                            <span class="vcp-ui-icon" aria-hidden="true">x</span>
+                        </button>
+                    </div>
+                </header>
+
+                <dl class="tool-change-audit-meta" aria-label="工具审核请求信息">
+                    <div>
+                        <dt>工具</dt>
+                        <dd id="toolChangeAuditToolName">—</dd>
+                    </div>
+                    <div>
+                        <dt>助手</dt>
+                        <dd id="toolChangeAuditMaid">—</dd>
+                    </div>
+                    <div>
+                        <dt>请求 ID</dt>
+                        <dd id="toolChangeAuditRequestId">—</dd>
+                    </div>
+                    <div>
+                        <dt>请求时间</dt>
+                        <dd id="toolChangeAuditTimestamp">—</dd>
+                    </div>
+                </dl>
+
+                <div class="tool-change-audit-summary" id="toolChangeAuditSummary" aria-live="polite"></div>
+
+                <section class="tool-change-audit-comparison" aria-label="变更前后内容对比">
+                    <article class="tool-change-audit-pane tool-change-audit-pane-before">
+                        <h3><span aria-hidden="true">−</span> 变更前</h3>
+                        <pre id="toolChangeAuditBefore"></pre>
+                    </article>
+                    <article class="tool-change-audit-pane tool-change-audit-pane-after">
+                        <h3><span aria-hidden="true">+</span> 变更后</h3>
+                        <pre id="toolChangeAuditAfter"></pre>
+                    </article>
+                </section>
+
+                <section class="tool-change-audit-diff-section" aria-labelledby="toolChangeAuditDiffTitle">
+                    <h3 id="toolChangeAuditDiffTitle">逐行差异</h3>
+                    <div class="tool-change-audit-diff" id="toolChangeAuditDiff" role="region"
+                        aria-label="逐行增删差异" tabindex="0"></div>
+                </section>
+
+                <label class="tool-change-audit-reason" for="toolChangeAuditReason">
+                    <span>审核理由 <small>可选，拒绝时建议填写修正建议</small></span>
+                    <textarea id="toolChangeAuditReason" maxlength="1000" rows="3"
+                        placeholder="输入接受说明或拒绝原因，最多 1000 字"></textarea>
+                </label>
+
+                <footer class="tool-change-audit-actions">
+                    <button type="button" class="button-secondary" id="cancelToolChangeAudit">稍后处理</button>
+                    <button type="button" class="vcp-btn vcp-btn-danger" id="rejectToolChangeAudit">拒绝变更</button>
+                    <button type="button" class="vcp-btn vcp-btn-success" id="approveToolChangeAudit">接受变更</button>
+                </footer>
             </div>
         </div>
     </template>
 
     <div id="floating-toast-notifications-container"></div>
 
-    <script src="modules/topicSummarizer.js"></script>
+    <!-- Pretext 文本布局引擎（纯算术高度预算，避免 reflow） -->
+    <script type="module" src="modules/renderer/pretext-bridge.js"></script>
+    <script type="module" src="modules/renderer/model-picker-popup.js"></script>
+
+    <script src="modules/utils/vcpServerRoutes.js"></script>
+    <script src="modules/shared/messagePlainText.js"></script>
+    <script src="modules/shared/topicTitleInput.js"></script>
     <script src="modules/notificationRenderer.js"></script>
-    <script type="module" src="modules/messageRenderer.js"></script>
+    <script src="modules/notificationCenter.js"></script>
+    <link rel="stylesheet" href="styles/ui-system/music-capsule.css">
+    <script src="modules/ui-system/music-capsule.js"></script>
+    <script src="modules/voice/wavAudioEncoder.js"></script>
+    <script src="modules/voice/speechDirectiveMatcher.js"></script>
+    <script src="modules/voice/audioRecorder.js"></script>
+    <script src="modules/voice/voiceWaveform.js"></script>
+    <script src="modules/voice/voiceComposerView.js"></script>
+    <script src="modules/voice/passiveVoiceSentinel.js"></script>
+    <script src="modules/voice/chatVoiceComposer.js"></script>
+    <script src="modules/renderer/composerModelSelect.js"></script>
+    <script src="modules/shared/brace-path-mentions.js"></script>
+    <script src="modules/shared/oversize-file-modal.js"></script>
+    <script src="modules/shared/modal-shell.js"></script>
+    <script src="modules/shared/close-confirm-modal.js"></script>
+    <script src="modules/shared/attachment-edit-modal.js"></script>
+    <script src="modules/shared/code-context-format.js"></script>
+    <script src="modules/shared/source-link-helper.js"></script>
     <script src="modules/inputEnhancer.js"></script>
     <script src="modules/itemListManager.js"></script>
+    <script src="modules/topicMarkerModal.js"></script>
+    <script src="modules/shared/topicOrder.js"></script>
+    <script src="modules/shared/topicUnread.js"></script>
     <script src="modules/topicListManager.js"></script>
-    <script src="modules/chatManager.js"></script>
+    <script src="modules/ui-system/sidebar-resizer.js"></script>
     <script src="modules/uiManager.js"></script>
+    <script src="modules/ui-system/avatar-picker.js"></script>
     <script src="modules/settingsManager.js"></script>
     <script src="modules/emoticonManager.js"></script> <!-- 新增：用户表情包管理器 -->
     <script src="modules/filterManager.js"></script> <!-- 新增：过滤规则管理器 -->
+    <script src="modules/shared/embeddedAppAllowlist.js"></script>
+    <script src="modules/trayManager.js"></script> <!-- 新增：应用托盘管理器 -->
+    <script src="node_modules/lucide/dist/umd/lucide.min.js"></script>
+    <script src="modules/ui-system/lucide-adapter.js"></script>
+    <script type="module" src="modules/ui-system/vcp-ui.js"></script>
+    <script type="module" src="modules/ui-system/webawesome-adapter.js"></script>
+    <script type="module" src="modules/ui-system/vcp-main-ui-runtime.js"></script>
+    <script type="module" src="modules/uiux/generated/browser-entry.js"></script>
+    <script type="module" src="modules/ui-system/settings-bridge.js"></script>
+    <script type="module" src="modules/ui-system/agent-portrait-settings.js"></script>
+    <script type="module" src="modules/ui-system/next-ui-apps.js"></script>
+    <script type="module" src="modules/ui-system/ask-nova-modal.js"></script>
+    <script type="module" src="modules/ui-system/component-showcase.js"></script>
+    <script type="module" src="modules/ui-system/standalone-chat-app.js"></script>
+    <script type="module" src="modules/ui-system/interactive-chat-app.js"></script>
+    <script src="modules/mainChatCommands.js"></script>
+    <script src="modules/ui-system/next-shell/overlay-coordinator.js"></script>
+    <script src="modules/ui-system/next-shell/embedded-app-controller.js"></script>
+    <script src="modules/ui-system/next-shell/escape-dispatcher.js"></script>
+    <script src="modules/ui-system/next-shell/app-tab-host.js"></script>
+    <script src="modules/ui-system/next-shell/assistant-search-controller.js"></script>
+    <script src="modules/ui-system/next-shell/account-menu-controller.js"></script>
+    <script src="modules/ui-system/next-shell/notification-menu-controller.js"></script>
+    <script src="modules/ui-system/next-shell/launchpad-icon-art.js"></script>
+    <script src="modules/ui-system/next-shell/launchpad-icons.js"></script>
+    <script src="modules/ui-system/next-shell/launchpad-controller.js"></script>
+    <script src="modules/ui-system/next-shell/creation-controller.js"></script>
+    <script src="modules/ui-system/next-shell/topbar-weather.js"></script>
+    <script src="modules/ui-system/next-shell/next-shell-controller.js"></script>
+    <script src="modules/topTabManager.js"></script>
+    <script src="modules/shared/text-zoom-modal.js"></script>
     <script src="modules/ui-helpers.js"></script>
+    <script src="modules/ui-system/appearance-studio.js"></script>
     <!-- Promptmodules -->
     <script src="Promptmodules/original-prompt-module.js"></script>
     <script src="Promptmodules/modular-prompt-module.js"></script>
     <script src="Promptmodules/preset-prompt-module.js"></script>
     <script src="Promptmodules/prompt-manager.js"></script>
     <script src="vendor/Sortable.min.js"></script>
+    <script src="modules/tavernRulesEngine.js"></script>
+    <script src="Tavernmodules/tavern-manager.js"></script>
     <script src="Groupmodules/grouprenderer.js"></script>
+    <script src="modules/renderer/messenger-presentation.js"></script>
+    <script src="modules/renderer/chat-header-style.js"></script>
     <script type="module" src="modules/renderer/colorUtils.js"></script>
     <script type="module" src="modules/renderer/imageHandler.js"></script>
     <script type="module" src="modules/renderer/domBuilder.js"></script>
-    <script type="module" src="modules/renderer/streamManager.js"></script>
     <script type="module" src="modules/renderer/contentProcessor.js"></script>
     <script type="module" src="modules/renderer/messageContextMenu.js"></script>
     <script type="module" src="modules/event-listeners.js"></script>
+    <script src="Flowlockmodules/flowlock-protocol.js"></script>
     <script src="Flowlockmodules/flowlock.js"></script>
     <script src="Flowlockmodules/flowlock-integration.js"></script>
     <script type="module" src="renderer.js" defer></script>
+    <script src="VCPDistributedServer/frontend-plugin-loader.js" defer></script>
 
     <!-- User Emoticon Panel -->
     <div id="emoticonPanel" class="emoticon-panel"></div>
 </body>
+
 </html>

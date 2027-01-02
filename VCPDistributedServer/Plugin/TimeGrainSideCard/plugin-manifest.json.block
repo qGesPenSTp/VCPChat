@@ -1,0 +1,16 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "TimeGrainSideCard",
+  "version": "1.1.0",
+  "displayName": "岁月有痕 · 右侧栏心境名牌",
+  "description": "在 VCPChat 右侧工作区侧栏「首页」展示 TimeGrain 1.1.0 · 岁月有痕 实时迷你五线谱徽章、流光心电条与可拖拽三维东方浑天星仪（双股五线谱天枢 + 呼吸星云微雾 + 情绪心电弦），随当前聊天自动切换，支持原地展开与一键直跳管理端（未启用 TimeGrain 时自动隐身）。",
+  "author": "慈珩 & 冬竹子",
+  "pluginType": "renderer",
+  "frontend": {
+    "style": "plugin.css",
+    "script": "plugin.js"
+  },
+  "capabilities": {
+    "invocationCommands": []
+  }
+}

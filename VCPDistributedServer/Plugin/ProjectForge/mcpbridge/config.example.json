@@ -1,0 +1,7 @@
+{
+  "port": 5890,
+  "enableTopic": false,
+  "enableBash": false,
+  "enableEval": false,
+  "enablePurge": false
+}

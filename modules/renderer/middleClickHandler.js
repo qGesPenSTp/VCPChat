@@ -1,7 +1,13 @@
 // modules/renderer/middleClickHandler.js
+import { extractCopyableMessageText } from '../shared/messagePlainText.mjs';
 
+/** Creates one middle-click interaction owner for one MessageRenderer instance. */
+export function createMiddleClickHandler() {
 let mainRendererReferences = {};
 let callbacks = {};
+let unloadHandler = null;
+let ownerDocument = null;
+let ownerWindow = null;
 
 // --- State Variables ---
 let middleClickGrid = null;
@@ -10,6 +16,164 @@ let isAdvancedModeActive = false;
 let isDeletingMessage = false; // Flag to suppress grid cancellation messages during delete
 let freezeGridCancellation = false; // Flag to completely freeze grid cancellation logic
 let activeMiddleClickTimers = new Map();
+
+const RADIAL_MENU_CONFIG = Object.freeze({
+    size: 248,
+    centerRadius: 48,
+    activeInnerRadius: 72,
+    activeOuterRadius: 122,
+    slotRadius: 98,
+    viewportPadding: 12
+});
+
+const MIDDLE_CLICK_ACTIONS = Object.freeze([
+    {
+        key: 'edit',
+        label: '编辑',
+        toastLabel: '编辑消息',
+        angle: 225,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 21a8 8 0 0 1 10.821-7.487"/><path d="M21.378 16.626a1 1 0 0 0-3.004-3.004l-4.01 4.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/><circle cx="10" cy="8" r="5"/></svg>`
+    },
+    {
+        key: 'copy',
+        label: '复制',
+        toastLabel: '复制文本',
+        angle: 270,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`
+    },
+    {
+        key: 'createBranch',
+        label: '分支',
+        toastLabel: '创建分支',
+        angle: 315,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></svg>`
+    },
+    {
+        key: 'readAloud',
+        label: '朗读',
+        toastLabel: '朗读气泡',
+        angle: 180,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M8 12v-2a4 4 0 0 1 8 0v2"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="12" r="1"/></svg>`
+    },
+    {
+        key: 'readMode',
+        label: '阅读',
+        toastLabel: '阅读模式',
+        angle: 0,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21V7"/><path d="m16 12 2 2 4-4"/><path d="M22 6V4a1 1 0 0 0-1-1h-5a4 4 0 0 0-4 4 4 4 0 0 0-4-4H3a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6a1 1 0 0 0 1-1v-1.3"/></svg>`
+    },
+    {
+        key: 'regenerate',
+        label: '重回',
+        toastLabel: '重新回复',
+        angle: 135,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`
+    },
+    {
+        key: 'forward',
+        label: '转发',
+        toastLabel: '转发消息',
+        angle: 90,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 17 5-5-5-5"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/></svg>`
+    },
+    {
+        key: 'delete',
+        label: '删除',
+        toastLabel: '删除消息',
+        angle: 45,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`
+    }
+]);
+
+const MIDDLE_CLICK_ACTION_MAP = new Map(MIDDLE_CLICK_ACTIONS.map(action => [action.key, action]));
+const RADIAL_SELECTION_ORDER = Object.freeze([
+    'readMode',
+    'delete',
+    'forward',
+    'regenerate',
+    'readAloud',
+    'edit',
+    'copy',
+    'createBranch'
+]);
+
+function getMiddleClickActionMeta(actionKey) {
+    return MIDDLE_CLICK_ACTION_MAP.get(actionKey) || null;
+}
+
+function getMiddleClickActionName(actionKey) {
+    return getMiddleClickActionMeta(actionKey)?.toastLabel || actionKey;
+}
+
+function normalizeAngle(angle) {
+    return (angle + 360) % 360;
+}
+
+function updateRadialMenuCenter(isClearActive = false) {
+    if (!middleClickGrid) return;
+
+    const centerIcon = middleClickGrid.querySelector('.middle-click-grid__center-icon');
+    const centerLabel = middleClickGrid.querySelector('.middle-click-grid__center-label');
+
+    if (centerIcon) {
+        centerIcon.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+    }
+
+    if (centerLabel) {
+        centerLabel.textContent = '清空';
+        centerLabel.classList.toggle('is-active', isClearActive);
+    }
+}
+
+function updateRadialMenuVisualState(activeActionKey = '', isCenterActive = false) {
+    if (!middleClickGrid) return;
+
+    const tooltip = middleClickGrid.querySelector('.middle-click-grid__tooltip');
+    const centerNode = middleClickGrid.querySelector('.middle-click-grid__center');
+    const actionButtons = middleClickGrid.querySelectorAll('.middle-click-grid__action');
+
+    actionButtons.forEach(button => {
+        button.classList.toggle('is-active', button.dataset.function === activeActionKey);
+    });
+
+    if (centerNode) {
+        centerNode.classList.toggle('is-active', isCenterActive);
+    }
+
+    updateRadialMenuCenter(isCenterActive);
+
+    if (tooltip) {
+        const tooltipText = isCenterActive
+            ? '清空'
+            : (getMiddleClickActionMeta(activeActionKey)?.label || '');
+        tooltip.textContent = tooltipText;
+        tooltip.classList.toggle('is-visible', Boolean(tooltipText));
+    }
+}
+
+function getRadialMenuSelection(mouseX, mouseY) {
+    if (!middleClickGrid) return '';
+
+    const rect = middleClickGrid.getBoundingClientRect();
+    const centerX = rect.left + (rect.width / 2);
+    const centerY = rect.top + (rect.height / 2);
+    const deltaX = mouseX - centerX;
+    const deltaY = mouseY - centerY;
+    const distance = Math.hypot(deltaX, deltaY);
+
+    if (distance <= RADIAL_MENU_CONFIG.centerRadius) {
+        return 'none';
+    }
+
+    if (distance < RADIAL_MENU_CONFIG.activeInnerRadius || distance > RADIAL_MENU_CONFIG.activeOuterRadius) {
+        return '';
+    }
+
+    const angle = normalizeAngle(Math.atan2(deltaY, deltaX) * (180 / Math.PI));
+    const sectorIndex = Math.round(angle / 45) % RADIAL_SELECTION_ORDER.length;
+
+    return RADIAL_SELECTION_ORDER[sectorIndex] || '';
+}
 
 /**
  * 检查气泡是否处于完成状态，可以进行中键操作
@@ -31,9 +195,9 @@ function canPerformMiddleClickAction(message, messageItem) {
 
     // 检查消息是否在streamManager中被标记为已完成
     let isStreamManagerFinalized = false;
-    if (window.streamManager && typeof window.streamManager.isMessageInitialized === 'function') {
+    if (callbacks.streamManager && typeof callbacks.streamManager.isMessageInitialized === 'function') {
         // 如果消息不在streamManager中跟踪，说明已经完成
-        isStreamManagerFinalized = !window.streamManager.isMessageInitialized(messageId);
+        isStreamManagerFinalized = !callbacks.streamManager.isMessageInitialized(messageId);
     }
 
     // 检查消息是否有完成理由（表示已完成）
@@ -115,7 +279,7 @@ function startAdvancedMiddleClickTimer(event, messageItem, message, globalSettin
                 console.log(`[AdvancedMiddleClick] Within delay (${holdTime}ms < ${delay}ms) - letting basic mode handle`);
             } else {
                 // After delay time - check if a valid selection was made
-                if (currentGridSelection && currentGridSelection !== '' && currentGridSelection !== 'none') {
+                if (getMiddleClickActionMeta(currentGridSelection)) {
                     console.log(`[AdvancedMiddleClick] Setting quick action to: ${currentGridSelection}`);
                     // Update the global setting only if a valid function was selected
                     updateMiddleClickQuickAction(currentGridSelection);
@@ -140,27 +304,27 @@ function startAdvancedMiddleClickTimer(event, messageItem, message, globalSettin
                                 'forward': '转发消息',
                                 'delete': '删除消息'
                             };
-                            mainRendererReferences.uiHelper.showToastNotification(`九宫格操作已取消，当前中键功能保持为: ${actionNames[globalSettings.middleClickQuickAction] || globalSettings.middleClickQuickAction}`, 'info');
+                            mainRendererReferences.uiHelper.showToastNotification(`快捷环操作已取消，当前中键功能保持为: ${actionNames[globalSettings.middleClickQuickAction] || globalSettings.middleClickQuickAction}`, 'info');
                         } else {
-                            mainRendererReferences.uiHelper.showToastNotification('九宫格操作已取消，中键快速功能未设置', 'info');
+                            mainRendererReferences.uiHelper.showToastNotification('快捷环操作已取消，中键快速功能未设置', 'info');
                         }
                     }
                 }
             }
 
             cleanup();
-            document.removeEventListener('mouseup', handleMouseUp);
-            document.removeEventListener('mouseleave', handleMouseLeave);
-            document.removeEventListener('mousemove', handleMouseMove);
+            ownerDocument.removeEventListener('mouseup', handleMouseUp);
+            ownerDocument.removeEventListener('mouseleave', handleMouseLeave);
+            ownerDocument.removeEventListener('mousemove', handleMouseMove);
         }
     };
 
     const handleMouseLeave = () => {
         console.log('[AdvancedMiddleClick] Mouse left element - cancelling');
         cleanup();
-        document.removeEventListener('mouseup', handleMouseUp);
-        document.removeEventListener('mouseleave', handleMouseLeave);
-        document.removeEventListener('mousemove', handleMouseMove);
+        ownerDocument.removeEventListener('mouseup', handleMouseUp);
+        ownerDocument.removeEventListener('mouseleave', handleMouseLeave);
+        ownerDocument.removeEventListener('mousemove', handleMouseMove);
     };
 
     const handleMouseMove = (e) => {
@@ -176,10 +340,9 @@ function startAdvancedMiddleClickTimer(event, messageItem, message, globalSettin
             console.log(`[AdvancedMiddleClick] Showing grid after ${delay}ms delay`);
             isAdvancedModeActive = true;
             showMiddleClickGrid(event.clientX, event.clientY, messageItem, message);
-            document.addEventListener('mousemove', handleMouseMove);
+            ownerDocument.addEventListener('mousemove', handleMouseMove);
 
-            // Set initial selection to center (none)
-            currentGridSelection = 'none';
+            updateGridSelection(event.clientX, event.clientY);
 
             // Ensure grid background persists by adding a CSS class
             if (middleClickGrid) {
@@ -189,8 +352,8 @@ function startAdvancedMiddleClickTimer(event, messageItem, message, globalSettin
     }, delay);
 
     // Add immediate mouseup listener for quick release
-    document.addEventListener('mouseup', handleMouseUp);
-    document.addEventListener('mouseleave', handleMouseLeave);
+    ownerDocument.addEventListener('mouseup', handleMouseUp);
+    ownerDocument.addEventListener('mouseleave', handleMouseLeave);
 
     // Store the timer for potential cleanup
     activeMiddleClickTimers.set(timerId, {
@@ -198,6 +361,7 @@ function startAdvancedMiddleClickTimer(event, messageItem, message, globalSettin
         handleMouseUp,
         handleMouseLeave,
         handleMouseMove,
+        ownerDocument,
         timeoutId
     });
 }
@@ -215,6 +379,13 @@ function startMiddleClickTimer(event, messageItem, message, quickAction) {
         console.log(`[MiddleClick] Ignoring middle click on incomplete message: ${message?.id}`);
         return;
     }
+
+    // Snapshot conversation target at mousedown time so async timer/IPC cannot drift across topic switches
+    const initialSelectedItem = mainRendererReferences.currentSelectedItemRef?.get?.();
+    const contextSnapshot = {
+        selectedItem: initialSelectedItem ? { id: initialSelectedItem.id, type: initialSelectedItem.type } : null,
+        topicId: mainRendererReferences.currentTopicIdRef?.get?.() ?? null,
+    };
 
     const timerId = `middle_click_${message.id}_${Date.now()}`;
 
@@ -249,38 +420,39 @@ function startMiddleClickTimer(event, messageItem, message, quickAction) {
 
             if (holdTime <= 1000) { // Within 1 second
                 console.log(`[MiddleClick] Executing quick action after ${holdTime}ms: ${quickAction}`);
-                handleMiddleClickQuickAction(event, messageItem, message, quickAction);
+                handleMiddleClickQuickAction(event, messageItem, message, quickAction, contextSnapshot);
             } else {
                 console.log(`[MiddleClick] Cancelled - held for ${holdTime}ms (> 1s)`);
             }
 
             cleanup();
-            document.removeEventListener('mouseup', handleMouseUp);
-            document.removeEventListener('mouseleave', handleMouseLeave);
+            ownerDocument.removeEventListener('mouseup', handleMouseUp);
+            ownerDocument.removeEventListener('mouseleave', handleMouseLeave);
         }
     };
 
     const handleMouseLeave = () => {
         console.log('[MiddleClick] Cancelled - mouse left element');
         cleanup();
-        document.removeEventListener('mouseup', handleMouseUp);
-        document.removeEventListener('mouseleave', handleMouseLeave);
+        ownerDocument.removeEventListener('mouseup', handleMouseUp);
+        ownerDocument.removeEventListener('mouseleave', handleMouseLeave);
     };
 
     // Add event listeners to document to catch mouseup even if mouse moves away
-    document.addEventListener('mouseup', handleMouseUp);
-    document.addEventListener('mouseleave', handleMouseLeave);
+    ownerDocument.addEventListener('mouseup', handleMouseUp);
+    ownerDocument.addEventListener('mouseleave', handleMouseLeave);
 
     // Store the timer for potential cleanup
     activeMiddleClickTimers.set(timerId, {
         cleanup,
         handleMouseUp,
         handleMouseLeave,
+        ownerDocument,
         timeoutId: setTimeout(() => {
             console.log('[MiddleClick] Cancelled - 1 second timeout reached');
             cleanup();
-            document.removeEventListener('mouseup', handleMouseUp);
-            document.removeEventListener('mouseleave', handleMouseLeave);
+            ownerDocument.removeEventListener('mouseup', handleMouseUp);
+            ownerDocument.removeEventListener('mouseleave', handleMouseLeave);
         }, 1000)
     });
 }
@@ -292,11 +464,11 @@ function startMiddleClickTimer(event, messageItem, message, quickAction) {
  * @param {Object} message - The message object
  * @param {string} quickAction - The quick action to perform
  */
-function handleMiddleClickQuickAction(event, messageItem, message, quickAction) {
+async function handleMiddleClickQuickAction(event, messageItem, message, quickAction, contextSnapshot = null) {
     const { electronAPI, uiHelper } = mainRendererReferences;
     const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
-    const currentSelectedItemVal = mainRendererReferences.currentSelectedItemRef.get();
-    const currentTopicIdVal = mainRendererReferences.currentTopicIdRef.get();
+    const currentSelectedItemVal = contextSnapshot?.selectedItem || mainRendererReferences.currentSelectedItemRef.get();
+    const currentTopicIdVal = contextSnapshot?.topicId ?? mainRendererReferences.currentTopicIdRef.get();
 
     // 在执行操作前再次检查气泡状态（使用与初始检查相同的逻辑）
     if (!canPerformMiddleClickAction(message, messageItem)) {
@@ -410,10 +582,8 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
 
                         // Now proceed with edit mode
                         try {
-                            if (typeof window.toggleEditMode === 'function') {
-                                window.toggleEditMode(messageItem, message);
-                            } else if (window.messageContextMenu && typeof window.messageContextMenu.toggleEditMode === 'function') {
-                                window.messageContextMenu.toggleEditMode(messageItem, message);
+                            if (typeof callbacks.toggleEditMode === 'function') {
+                                callbacks.toggleEditMode(messageItem, message);
                             } else {
                                 uiHelper.showToastNotification("编辑功能暂时不可用", "warning");
                             }
@@ -437,24 +607,13 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
             }
             break;
 
-        case 'copy':
+        case 'copy': {
             // 复制文本
             const contentDiv = messageItem.querySelector('.md-content');
-            let textToCopy = '';
-
-            if (contentDiv) {
-                const contentClone = contentDiv.cloneNode(true);
-                contentClone.querySelectorAll('.vcp-tool-use-bubble, .vcp-tool-result-bubble').forEach(el => el.remove());
-                textToCopy = contentClone.innerText.trim();
-            } else {
-                let contentToProcess = message.content;
-                if (typeof message.content === 'object' && message.content !== null && typeof message.content.text === 'string') {
-                    contentToProcess = message.content.text;
-                } else if (typeof message.content !== 'string') {
-                    contentToProcess = '';
-                }
-                textToCopy = contentToProcess.replace(/<img[^>]*>/g, '').trim();
-            }
+            const textToCopy = extractCopyableMessageText({
+                contentElement: contentDiv,
+                rawContent: message.content
+            });
 
             navigator.clipboard.writeText(textToCopy).then(() => {
                 uiHelper.showToastNotification("已复制渲染后的文本。", "success");
@@ -463,6 +622,7 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
                 uiHelper.showToastNotification("复制失败", "error");
             });
             break;
+        }
 
         case 'createBranch':
             // 创建分支
@@ -476,8 +636,8 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
 
         case 'forward':
             // 转发消息 - 执行与右键菜单完全相同的功能
-            if (typeof window.showForwardModal === 'function') {
-                window.showForwardModal(message);
+            if (typeof callbacks.showForwardModal === 'function') {
+                callbacks.showForwardModal(message);
                 uiHelper.showToastNotification("已打开转发对话框", "success");
             } else {
                 uiHelper.showToastNotification("转发功能暂时不可用", "warning");
@@ -488,8 +648,8 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
             // 朗读气泡
             if (message.role === 'assistant') {
                 // Ensure audio context is activated
-                if (typeof window.ensureAudioContext === 'function') {
-                    window.ensureAudioContext();
+                if (typeof callbacks.ensureAudioContext === 'function') {
+                    callbacks.ensureAudioContext();
                 }
 
                 const agentId = message.agentId || currentSelectedItemVal.id;
@@ -501,13 +661,9 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
                 electronAPI.getAgentConfig(agentId).then(agentConfig => {
                     if (agentConfig && agentConfig.ttsVoicePrimary) {
                         const contentDiv = messageItem.querySelector('.md-content');
-                        let textToRead = '';
-                        if (contentDiv) {
-                            const contentClone = contentDiv.cloneNode(true);
-                            contentClone.querySelectorAll('.vcp-tool-use-bubble').forEach(el => el.remove());
-                            contentClone.querySelectorAll('.vcp-tool-result-bubble').forEach(el => el.remove());
-                            textToRead = contentClone.innerText || '';
-                        }
+                        const textToRead = callbacks.extractSpeakableTextFromContentElement
+                            ? callbacks.extractSpeakableTextFromContentElement(contentDiv)
+                            : '';
 
                         if (textToRead.trim()) {
                             electronAPI.sovitsSpeak({
@@ -516,6 +672,7 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
                                 speed: agentConfig.ttsSpeed || 1.0,
                                 msgId: message.id,
                                 ttsRegex: agentConfig.ttsRegexPrimary,
+                                directorPrompts: agentConfig.ttsDirectorPrompts,
                                 voiceSecondary: agentConfig.ttsVoiceSecondary,
                                 ttsRegexSecondary: agentConfig.ttsRegexSecondary
                             });
@@ -541,86 +698,68 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
                 return;
             }
 
-            electronAPI.getOriginalMessageContent(
-                currentSelectedItemVal.id,
-                currentSelectedItemVal.type,
-                currentTopicIdVal,
-                message.id
-            ).then(result => {
-                if (result.success && result.content !== undefined) {
-                    const rawContent = result.content;
-                    const contentString = (typeof rawContent === 'string') ? rawContent : (rawContent?.text || '');
-
-                    const windowTitle = `阅读: ${message.id.substring(0, 10)}...`;
-                    const currentTheme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
-
-                    if (electronAPI && typeof electronAPI.openTextInNewWindow === 'function') {
-                        electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme);
+            {
+                const currentTheme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
+                if (electronAPI && typeof electronAPI.openMessageInReader === 'function') {
+                    try {
+                        const readerResult = await electronAPI.openMessageInReader({
+                            itemId: currentSelectedItemVal.id,
+                            itemType: currentSelectedItemVal.type,
+                            topicId: currentTopicIdVal,
+                            messageId: message.id,
+                            theme: currentTheme,
+                        });
+                        if (readerResult?.ok) return;
+                        if (readerResult?.code !== 'FORBIDDEN') {
+                            uiHelper.showToastNotification(`无法加载原始消息: ${readerResult?.error || '未知错误'}`, "error");
+                            return;
+                        }
+                        // FORBIDDEN (assistant/voicechat window): silently fall back
+                    } catch (err) {
+                        console.warn("[MiddleClick] openMessageInReader failed, falling back:", err);
                     }
-                } else {
-                    uiHelper.showToastNotification(`无法加载原始消息: ${result.error || '未知错误'}`, "error");
                 }
-            }).catch(error => {
-                console.error("调用 getOriginalMessageContent 时出错:", error);
-                uiHelper.showToastNotification("加载阅读模式时发生错误。", "error");
-            });
+
+                try {
+                    const result = await electronAPI.getOriginalMessageContent(
+                        currentSelectedItemVal.id,
+                        currentSelectedItemVal.type,
+                        currentTopicIdVal,
+                        message.id
+                    );
+                    if (result.success && result.content !== undefined) {
+                        const rawContent = result.content;
+                        const contentString = (typeof rawContent === 'string') ? rawContent : (rawContent?.text || '');
+
+                        const windowTitle = `阅读: ${message.id.substring(0, 10)}...`;
+
+                        if (electronAPI && typeof electronAPI.openTextInNewWindow === 'function') {
+                            await electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme, result.assistantSegments);
+                        }
+                    } else {
+                        uiHelper.showToastNotification(`无法加载原始消息: ${result.error || '未知错误'}`, "error");
+                    }
+                } catch (error) {
+                    console.error("调用 getOriginalMessageContent 时出错:", error);
+                    uiHelper.showToastNotification("加载阅读模式时发生错误。", "error");
+                }
+            }
             break;
 
         case 'regenerate':
             // 重新回复
             if (message.role === 'assistant') {
-                // 获取全局设置来检查保险机制是否开启
-                const globalSettings = mainRendererReferences.globalSettingsRef.get();
-                const enableConfirmation = globalSettings.enableRegenerateConfirmation !== false;
-
-                if (enableConfirmation) {
-                    // 检查当前消息是否是最后一条消息
-                    const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
-                    const lastAssistantMessage = [...currentChatHistoryArray]
-                        .reverse()
-                        .find(msg => msg.role === 'assistant');
-
-                    const isLastMessage = lastAssistantMessage && lastAssistantMessage.id === message.id;
-
-                    // 如果不是最后一条消息，显示警告对话框
-                    if (!isLastMessage) {
-                        const confirmRegenerate = confirm(
-                            `当前消息不是最后一条消息，确定要重新生成此消息的回复吗？`
-                        );
-
-                        if (!confirmRegenerate) {
-                            uiHelper.showToastNotification("重新回复操作已取消", "info");
-                            return;
-                        }
-                    }
-                }
-
                 if (message.isGroupMessage) {
-                    // 群聊重新回复逻辑
-                    const currentSelectedItem = mainRendererReferences.currentSelectedItemRef.get();
-                    const currentTopicId = mainRendererReferences.currentTopicIdRef.get();
-
-                    if (currentSelectedItem.type === 'group' && currentTopicId && message.id && message.agentId) {
-                        // 调用群聊重新回复的IPC接口
-                        if (mainRendererReferences.electronAPI && mainRendererReferences.electronAPI.redoGroupChatMessage) {
-                            mainRendererReferences.electronAPI.redoGroupChatMessage(
-                                currentSelectedItem.id,
-                                currentTopicId,
-                                message.id,
-                                message.agentId
-                            );
-                            uiHelper.showToastNotification("已开始重新生成回复", "success");
-                        } else {
-                            uiHelper.showToastNotification("群聊重新回复功能暂时不可用", "warning");
-                        }
+                    // 群聊的重做与右键菜单是同一条路（messageContextMenu.handleGroupRedo）
+                    if (typeof callbacks.handleGroupRedo === 'function') {
+                        await callbacks.handleGroupRedo(message);
                     } else {
-                        uiHelper.showToastNotification("无法重新回复：缺少群聊上下文信息。", "error");
+                        uiHelper.showToastNotification("重新回复功能暂时不可用", "warning");
                     }
                 } else {
-                    // 非群聊重新回复逻辑（原有逻辑）
-                    if (window.messageContextMenu && typeof window.messageContextMenu.handleRegenerateResponse === 'function') {
-                        window.messageContextMenu.handleRegenerateResponse(message);
-                        uiHelper.showToastNotification("已开始重新生成回复", "success");
+                    // 非群聊重新回复逻辑（条件二次确认已统一收口于 handleRegenerateResponse 内部）
+                    if (typeof callbacks.handleRegenerateResponse === 'function') {
+                        await callbacks.handleRegenerateResponse(message);
                     } else {
                         uiHelper.showToastNotification("重新回复功能暂时不可用", "warning");
                     }
@@ -631,7 +770,7 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
             break;
 
         case 'delete':
-            // 删除消息 - 完全阻止九宫格取消提示
+            // 删除消息 - 完全阻止快捷环取消提示
             let textForConfirm = "";
             if (typeof message.content === 'string') {
                 textForConfirm = message.content;
@@ -641,15 +780,15 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
                 textForConfirm = '[消息内容无法预览]';
             }
 
-            if (confirm(`确定要删除此消息吗？\n"${textForConfirm.substring(0, 50)}${textForConfirm.length > 50 ? '...' : ''}"`)) {
-                // 设置标志位阻止九宫格取消提示
+            if (await uiHelper.showConfirmDialog(`确定要删除此消息吗？\n"${textForConfirm.substring(0, 50)}${textForConfirm.length > 50 ? '...' : ''}"`, '删除确认', '删除', '取消', true)) {
+                // 设置标志位阻止快捷环取消提示
                 isDeletingMessage = true;
                 freezeGridCancellation = true;
 
                 // 立即清理所有中键相关状态和定时器
                 cleanupAllMiddleClickTimers();
 
-                // 立即重置九宫格显示状态
+                // 立即重置快捷环显示状态
                 if (middleClickGrid) {
                     middleClickGrid.remove();
                     middleClickGrid = null;
@@ -657,11 +796,11 @@ function handleMiddleClickQuickAction(event, messageItem, message, quickAction) 
                 currentGridSelection = '';
                 isAdvancedModeActive = false;
 
-                // 创建临时的提示函数，过滤掉九宫格相关提示
+                // 创建临时的提示函数，过滤掉快捷环相关提示
                 const originalShowToast = uiHelper.showToastNotification;
                 let tempShowToast = function(message, type) {
-                    // 拦截所有九宫格相关的提示
-                    if (message.includes('九宫格操作已取消') ||
+                    // 拦截所有快捷环相关的提示
+                    if (message.includes('快捷环操作已取消') ||
                         message.includes('中键快速功能保持为') ||
                         message.includes('中键快速功能未设置')) {
                         console.log('[Delete] Blocked grid cancellation message:', message);
@@ -726,10 +865,10 @@ function showMiddleClickGrid(x, y, messageItem, message) {
     // Create grid container
     middleClickGrid = document.createElement('div');
     middleClickGrid.id = 'middleClickGrid';
-    middleClickGrid.className = 'middle-click-grid persistent-background';
+    middleClickGrid.className = 'middle-click-grid middle-click-grid--radial persistent-background';
     middleClickGrid.style.position = 'fixed';
-    middleClickGrid.style.left = `${x - 100}px`;
-    middleClickGrid.style.top = `${y - 100}px`;
+    middleClickGrid.style.left = `${x - (RADIAL_MENU_CONFIG.size / 2)}px`;
+    middleClickGrid.style.top = `${y - (RADIAL_MENU_CONFIG.size / 2)}px`;
     middleClickGrid.style.width = '200px';
     middleClickGrid.style.height = '200px';
     middleClickGrid.style.zIndex = '10000';
@@ -791,6 +930,36 @@ function showMiddleClickGrid(x, y, messageItem, message) {
         middleClickGrid.appendChild(cell);
     });
 
+    const tooltip = document.createElement('div');
+    tooltip.className = 'middle-click-grid__tooltip';
+    middleClickGrid.appendChild(tooltip);
+
+    const centerDisplay = document.createElement('div');
+    centerDisplay.className = 'middle-click-grid__center';
+    centerDisplay.innerHTML = `
+        <div class="middle-click-grid__center-icon"></div>
+        <div class="middle-click-grid__center-label"></div>
+    `;
+    middleClickGrid.appendChild(centerDisplay);
+
+    MIDDLE_CLICK_ACTIONS.forEach(action => {
+        const angleInRadians = (action.angle * Math.PI) / 180;
+        const offsetX = Math.cos(angleInRadians) * RADIAL_MENU_CONFIG.slotRadius;
+        const offsetY = Math.sin(angleInRadians) * RADIAL_MENU_CONFIG.slotRadius;
+
+        const actionNode = document.createElement('div');
+        actionNode.className = 'middle-click-grid__action';
+        actionNode.dataset.function = action.key;
+        actionNode.style.setProperty('--slot-x', `${offsetX.toFixed(2)}px`);
+        actionNode.style.setProperty('--slot-y', `${offsetY.toFixed(2)}px`);
+        actionNode.innerHTML = `
+            <div class="middle-click-grid__action-icon">
+                ${action.svg}
+            </div>
+        `;
+        middleClickGrid.appendChild(actionNode);
+    });
+
     // Add to body
     document.body.appendChild(middleClickGrid);
 
@@ -814,6 +983,7 @@ function showMiddleClickGrid(x, y, messageItem, message) {
 
     // Initialize current selection to center (none)
     currentGridSelection = 'none';
+    updateRadialMenuVisualState('', true);
 }
 
 /**
@@ -824,46 +994,9 @@ function showMiddleClickGrid(x, y, messageItem, message) {
 function updateGridSelection(mouseX, mouseY) {
     if (!middleClickGrid) return;
 
-    const rect = middleClickGrid.getBoundingClientRect();
-    const relativeX = mouseX - rect.left;
-    const relativeY = mouseY - rect.top;
-
-    // Calculate which cell the mouse is over (3x3 grid)
-    const cellWidth = rect.width / 3;
-    const cellHeight = rect.height / 3;
-
-    const col = Math.floor(relativeX / cellWidth);
-    const row = Math.floor(relativeY / cellHeight);
-
-    // Ensure within bounds
-    if (col >= 0 && col < 3 && row >= 0 && row < 3) {
-        const cellIndex = row * 3 + col;
-        const cells = middleClickGrid.querySelectorAll('.grid-cell');
-        const targetCell = cells[cellIndex];
-
-        if (targetCell) {
-            // Reset all cells to default state
-            cells.forEach(cell => {
-                const func = cell.dataset.function;
-                if (func === 'none') {
-                    cell.style.backgroundColor = 'var(--button-bg)';
-                    cell.style.color = 'var(--primary-text)';
-                } else {
-                    cell.style.backgroundColor = 'var(--bg-color)';
-                    cell.style.color = 'var(--primary-text)';
-                }
-            });
-
-            // Highlight target cell
-            targetCell.style.backgroundColor = 'var(--accent-color)';
-            targetCell.style.color = 'white';
-
-            currentGridSelection = targetCell.dataset.function;
-        }
-    } else {
-        // Mouse is outside grid - reset selection
-        currentGridSelection = '';
-    }
+    currentGridSelection = getRadialMenuSelection(mouseX, mouseY);
+    const activeActionKey = getMiddleClickActionMeta(currentGridSelection) ? currentGridSelection : '';
+    updateRadialMenuVisualState(activeActionKey, currentGridSelection === 'none');
 }
 
 /**
@@ -888,8 +1021,7 @@ function updateMiddleClickQuickAction(newAction) {
     // Save settings
     if (mainRendererReferences.electronAPI && mainRendererReferences.electronAPI.saveSettings) {
         mainRendererReferences.electronAPI.saveSettings({
-            ...globalSettings,
-            middleClickQuickAction: newAction
+            __vcpSettingsOps: [{ op: 'set', path: ['middleClickQuickAction'], value: newAction }],
         }).then(result => {
             if (result.success) {
                 const actionNames = {
@@ -904,7 +1036,7 @@ function updateMiddleClickQuickAction(newAction) {
                     'delete': '删除消息'
                 };
 
-                const actionName = actionNames[newAction] || newAction;
+                const actionName = getMiddleClickActionName(newAction);
                 if (newAction && newAction.trim() !== '') {
                     mainRendererReferences.uiHelper.showToastNotification(`中键快速功能已设置为: ${actionName}`, 'success');
                 } else {
@@ -941,6 +1073,9 @@ function cleanupAllMiddleClickTimers() {
         if (timerData.timeoutId) {
             clearTimeout(timerData.timeoutId);
         }
+        timerData.ownerDocument?.removeEventListener('mouseup', timerData.handleMouseUp);
+        timerData.ownerDocument?.removeEventListener('mouseleave', timerData.handleMouseLeave);
+        timerData.ownerDocument?.removeEventListener('mousemove', timerData.handleMouseMove);
         if (timerData.cleanup) {
             timerData.cleanup();
         }
@@ -958,8 +1093,7 @@ function cleanupAllMiddleClickTimers() {
     freezeGridCancellation = false;
 
     // 恢复原始的 showToastNotification 函数
-    if (mainRendererReferences.uiHelper.showToastNotification &&
-        mainRendererReferences.uiHelper.showToastNotification.tempShowToast) {
+    if (mainRendererReferences.uiHelper?.showToastNotification?.tempShowToast) {
         mainRendererReferences.uiHelper.showToastNotification =
             mainRendererReferences.uiHelper.showToastNotification.originalShowToast;
     }
@@ -973,34 +1107,48 @@ function getMiddleClickState() {
         advancedModeActive: isAdvancedModeActive,
         isDeletingMessage: isDeletingMessage,
         freezeGridCancellation: freezeGridCancellation,
-        toastFunctionModified: !!(mainRendererReferences.uiHelper.showToastNotification &&
-                                 mainRendererReferences.uiHelper.showToastNotification.tempShowToast)
+        toastFunctionModified: !!mainRendererReferences.uiHelper?.showToastNotification?.tempShowToast
     };
 }
 
 function initialize(refs, cb) {
+    if (unloadHandler) ownerWindow?.removeEventListener('beforeunload', unloadHandler);
     mainRendererReferences = refs;
     callbacks = cb;
+    ownerDocument = refs.chatMessagesDiv?.ownerDocument || document;
+    ownerWindow = ownerDocument.defaultView || window;
     // Add cleanup on page unload
-    window.addEventListener('beforeunload', () => {
+    unloadHandler = () => {
         cleanupAllMiddleClickTimers();
         isDeletingMessage = false;
         freezeGridCancellation = false;
 
         // 恢复原始的 showToastNotification 函数
-        if (mainRendererReferences.uiHelper.showToastNotification &&
-            mainRendererReferences.uiHelper.showToastNotification.tempShowToast) {
+        if (mainRendererReferences.uiHelper?.showToastNotification?.tempShowToast) {
             mainRendererReferences.uiHelper.showToastNotification =
                 mainRendererReferences.uiHelper.showToastNotification.originalShowToast;
         }
-    });
+    };
+    ownerWindow.addEventListener('beforeunload', unloadHandler);
 }
 
-export {
+function dispose() {
+    if (unloadHandler) ownerWindow?.removeEventListener('beforeunload', unloadHandler);
+    unloadHandler = null;
+    cleanupAllMiddleClickTimers();
+    mainRendererReferences = {};
+    callbacks = {};
+    ownerDocument = null;
+    ownerWindow = null;
+}
+
+return Object.freeze({
     initialize,
     startMiddleClickTimer,
     startAdvancedMiddleClickTimer,
     cleanupAllMiddleClickTimers,
     showTestMiddleClickGrid,
-    getMiddleClickState
-};
+    getMiddleClickState,
+    dispose,
+});
+}

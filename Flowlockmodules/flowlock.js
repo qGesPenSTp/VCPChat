@@ -1,409 +1,330 @@
 // Flowlockmodules/flowlock.js
-// 心流锁模块 - 用于实现自动续写功能
+// 心流锁在窗口里的一面：只显示状态、发启停。
+// 会话、心跳定时与“下一轮发不发”的判断都在主进程（modules/services/flowlockService.js），
+// 所以窗口刷新或关掉，心流照常进行；窗口（重新）载入时取一份现状，不靠补发错过的事件。
 
-console.log('[Flowlock] Module loaded.');
+console.log('[Flowlock] Module loaded (display mirror).');
 
 class FlowlockManager {
     constructor() {
-        this.isActive = false;
-        this.currentAgentId = null;
-        this.currentTopicId = null;
-        this.retryCount = 0;
-        this.maxRetries = 3;
-        this.isProcessing = false;
-        this.customPrompt = null;
-        this.customPrompter = null;
-        
-        // References to be injected
+        /** @type {Map<string, object>} agentId -> 主进程给的会话现状 */
+        this.sessions = new Map();
         this.electronAPI = null;
         this.uiHelper = null;
-        this.currentSelectedItemRef = null;
-        this.currentTopicIdRef = null;
-        this.handleContinueWriting = null;
+        this.stopEvents = null;
+        this.revision = 0; // 每换一次现状加一：迟到的首次读取不盖掉更新的事件
+        this.ready = Promise.resolve();
     }
 
     /**
-     * 初始化心流锁管理器
-     * @param {Object} refs - 依赖引用
+     * @param {Object} refs - { electronAPI, uiHelper }
      */
     initialize(refs) {
-        if (!refs.electronAPI || !refs.uiHelper || !refs.currentSelectedItemRef || 
-            !refs.currentTopicIdRef || !refs.handleContinueWriting) {
+        if (!refs.electronAPI || !refs.uiHelper) {
             console.error('[Flowlock] Initialization failed: Missing required references.');
             return;
         }
-
         this.electronAPI = refs.electronAPI;
         this.uiHelper = refs.uiHelper;
-        this.currentSelectedItemRef = refs.currentSelectedItemRef;
-        this.currentTopicIdRef = refs.currentTopicIdRef;
-        this.handleContinueWriting = refs.handleContinueWriting;
 
-        console.log('[Flowlock] Initialized successfully.');
-
-        // 监听续写完成事件
-        this.setupEventListeners();
+        this.stopEvents?.();
+        this.stopEvents = this.electronAPI.onFlowlockEvent?.(event => this.handleEvent(event)) || null;
+        // 先订阅、再取现状：中间到的事件带的是更新的那一份。
+        const revision = this.revision;
+        this.ready = Promise.resolve(this.electronAPI.flowlockState?.())
+            .then(sessions => { if (Array.isArray(sessions) && this.revision === revision) this.applySessions(sessions); })
+            .catch(error => console.error('[Flowlock] Failed to read state:', error));
     }
 
-    /**
-     * 设置事件监听器
-     */
-    setupEventListeners() {
-        // 监听VCP流事件的结束
-        if (this.electronAPI && this.electronAPI.onVCPStreamEvent) {
-            // 注意：这里需要在renderer.js中正确触发心流锁的续写逻辑
-            console.log('[Flowlock] Event listeners setup complete.');
+    /** 主进程的显示事件：state（全部会话的现状）、toast、heartbeat（一轮心跳发出）、topics（话题列表该重读）。 */
+    handleEvent(event) {
+        if (!event) return;
+        if (event.type === 'state') this.applySessions(event.sessions);
+        else if (event.type === 'toast') this.uiHelper?.showToastNotification?.(event.message, event.level);
+        else if (event.type === 'heartbeat') {
+            this.triggerSidebarHeartbeat(event.agentId);
+            this.triggerCurrentHeaderHeartbeat(event.agentId);
+        } else if (event.type === 'topics') this.refreshTopicListIfSelected(event.agentId);
+    }
+
+    /** 换成主进程给的现状，并把变了的 Agent 的指示（侧栏光环、标题）跟上。 */
+    applySessions(list) {
+        const next = new Map((Array.isArray(list) ? list : []).map(session => [session.agentId, session]));
+        const before = this.sessions;
+        this.sessions = next;
+        this.revision++;
+        for (const agentId of new Set([...before.keys(), ...next.keys()])) {
+            const was = before.get(agentId)?.status === 'active';
+            const now = next.get(agentId)?.status === 'active';
+            if (was === now) continue;
+            this.updateSidebarIndicator(agentId, now);
+            this.updateCurrentHeaderIndicator(agentId, now);
         }
+    }
+
+    /** 把意图交给主进程；答复里带着做完之后的现状，调用方随后的同步查询就是新的。 */
+    async control(command, payload = {}) {
+        if (!this.electronAPI?.flowlockControl) return { success: false, message: '心流锁不可用' };
+        const result = await this.electronAPI.flowlockControl(command, payload);
+        if (Array.isArray(result?.sessions)) this.applySessions(result.sessions);
+        return result;
     }
 
     /**
      * 启动心流锁
-     * @param {string} agentId - Agent ID
-     * @param {string} topicId - Topic ID
-     * @param {boolean} startImmediately - 是否立即开始续写
+     * @param {string} agentId
+     * @param {string} topicId
+     * @param {Object} options - { startImmediately, prompt, delaySeconds }
      */
-    async start(agentId, topicId, startImmediately = false) {
-        if (this.isActive) {
-            console.log('[Flowlock] Already active.');
-            return { success: false, message: '心流锁已经在运行中' };
-        }
-
-        this.isActive = true;
-        this.currentAgentId = agentId;
-        this.currentTopicId = topicId;
-        this.retryCount = 0;
-        this.isProcessing = false;
-
-        console.log(`[Flowlock] Started for agent: ${agentId}, topic: ${topicId}`);
-        
-        // 设置随机旋转方向
-        this.setRandomRotation();
-        
-        // 更新UI状态 - 让标题发光
-        this.updateUIGlowState(true);
-
-        // 通知后端插件心流锁已启动
-        if (this.electronAPI.invokeDistributedPlugin) {
-            try {
-                await this.electronAPI.invokeDistributedPlugin('Flowlock', 'start', {
-                    agentId: agentId,
-                    topicId: topicId
-                });
-            } catch (error) {
-                console.warn('[Flowlock] Failed to notify backend plugin:', error);
-            }
-        }
-
-        // 显示通知
-        if (this.uiHelper && this.uiHelper.showToastNotification) {
-            this.uiHelper.showToastNotification('心流锁已启动', 'success');
-        }
-
-        // 如果需要立即开始续写
-        if (startImmediately) {
-            setTimeout(() => this.triggerContinueWriting(), 500);
-        }
-
-        return { success: true, message: '心流锁已启动' };
+    async start(agentId, topicId, options = {}) {
+        // 兼容旧接口 start(agentId, topicId, startImmediately)。
+        if (typeof options === 'boolean') options = { startImmediately: options };
+        if (!agentId || !topicId) return { success: false, message: '缺少 agentId 或 topicId' };
+        return this.control('start', { agentId, topicId, options });
     }
 
     /**
-     * 停止心流锁
+     * 停止指定 Agent 的心流锁；不给 agentId 时停当前可见的 Agent。
+     * @param {string} [agentId]
+     * @param {Object} [options] - { silent?: boolean }
      */
-    async stop() {
-        if (!this.isActive) {
-            console.log('[Flowlock] Not active.');
-            return { success: false, message: '心流锁未运行' };
+    async stop(agentId, options = {}) {
+        if (typeof agentId === 'object' && agentId !== null) {
+            options = agentId;
+            agentId = null;
         }
-
-        this.isActive = false;
-        this.isProcessing = false;
-        this.retryCount = 0;
-        this.customPrompt = null;
-        this.customPrompter = null;
-
-        console.log('[Flowlock] Stopped.');
-
-        // 更新UI状态 - 停止发光
-        this.updateUIGlowState(false);
-
-        // 通知后端插件心流锁已停止
-        if (this.electronAPI.invokeDistributedPlugin) {
-            try {
-                await this.electronAPI.invokeDistributedPlugin('Flowlock', 'stop', {
-                    agentId: this.currentAgentId,
-                    topicId: this.currentTopicId
-                });
-            } catch (error) {
-                console.warn('[Flowlock] Failed to notify backend plugin:', error);
-            }
-        }
-
-        // 显示通知
-        if (this.uiHelper && this.uiHelper.showToastNotification) {
-            this.uiHelper.showToastNotification('心流锁已停止', 'info');
-        }
-
-        this.currentAgentId = null;
-        this.currentTopicId = null;
-
-        return { success: true, message: '心流锁已停止' };
+        const resolvedAgentId = agentId || window.VCPMainChatState?.snapshot?.()?.selectedItem?.id;
+        if (!this.sessions.has(resolvedAgentId)) return { success: false, message: '心流锁未运行' };
+        return this.control('stop', { agentId: resolvedAgentId, options });
     }
 
-    /**
-     * 设置自定义提示词
-     * @param {string} prompt - 提示词内容
-     */
-    setCustomPrompt(prompt) {
-        this.customPrompt = prompt;
-        console.log(`[Flowlock] Custom prompt set: ${prompt}`);
+    async stopAll() {
+        return this.control('stop-all');
     }
 
-    /**
-     * 设置自定义提示词来源
-     * @param {Function} prompter - 提示词生成函数
-     */
-    setCustomPrompter(prompter) {
-        this.customPrompter = prompter;
-        console.log('[Flowlock] Custom prompter set.');
+    /** 用户切到某个话题：它有还没认领的派工请求时，请主进程按话题认领并点火。 */
+    async claimPendingTopicForSelection(agentId, topicId) {
+        if (!agentId || !topicId) return { success: false, code: 'INVALID_ARGS' };
+        if (this.isTopicLocked(agentId, topicId)) return { success: true, alreadyLocked: true };
+        return this.control('claim-selection', { agentId, topicId });
     }
 
-    /**
-     * 触发续写
-     */
-    async triggerContinueWriting() {
-        if (!this.isActive) {
-            console.log('[Flowlock] Not active, skipping continue writing.');
-            return;
-        }
-
-        if (this.isProcessing) {
-            console.log('[Flowlock] Already processing, skipping this trigger.');
-            return;
-        }
-
-        // 检查当前上下文是否匹配
-        const currentItem = this.currentSelectedItemRef ? this.currentSelectedItemRef.get() : null;
-        const currentTopic = this.currentTopicIdRef ? this.currentTopicIdRef.get() : null;
-
-        if (!currentItem || !currentTopic) {
-            console.log('[Flowlock] No active chat context.');
-            await this.stop();
-            return;
-        }
-
-        if (currentItem.id !== this.currentAgentId || currentTopic !== this.currentTopicId) {
-            console.log('[Flowlock] Chat context changed, stopping flowlock.');
-            await this.stop();
-            return;
-        }
-
-        this.isProcessing = true;
-
+    refreshTopicListIfSelected(agentId) {
         try {
-            // 获取提示词
-            let prompt = '';
-            if (this.customPrompter && typeof this.customPrompter === 'function') {
-                prompt = await this.customPrompter();
-            } else if (this.customPrompt) {
-                prompt = this.customPrompt;
+            const currentSelected = window.VCPMainChatState?.snapshot?.()?.selectedItem;
+            if (currentSelected?.type === 'agent' && currentSelected.id === agentId) {
+                window.topicListManager?.loadTopicList?.();
             }
-
-            console.log(`[Flowlock] Triggering continue writing with prompt: "${prompt}"`);
-
-            // 调用续写函数
-            if (this.handleContinueWriting) {
-                await this.handleContinueWriting(prompt);
-                // 重置重试计数
-                this.retryCount = 0;
-            } else {
-                console.error('[Flowlock] handleContinueWriting function not available.');
-                await this.stop();
-            }
-
-        } catch (error) {
-            console.error('[Flowlock] Error during continue writing:', error);
-            
-            this.retryCount++;
-            
-            if (this.retryCount >= this.maxRetries) {
-                console.error(`[Flowlock] Max retries (${this.maxRetries}) reached. Stopping flowlock.`);
-                if (this.uiHelper && this.uiHelper.showToastNotification) {
-                    this.uiHelper.showToastNotification('心流锁续写失败次数过多，已自动停止', 'error');
-                }
-                await this.stop();
-            } else {
-                console.log(`[Flowlock] Retry ${this.retryCount}/${this.maxRetries}`);
-                if (this.uiHelper && this.uiHelper.showToastNotification) {
-                    this.uiHelper.showToastNotification(`心流锁续写失败，正在重试 (${this.retryCount}/${this.maxRetries})`, 'warning');
-                }
-                // 重试前等待一段时间
-                setTimeout(() => {
-                    this.isProcessing = false;
-                    this.triggerContinueWriting();
-                }, 2000);
-            }
+        } catch (refreshError) {
+            console.warn('[Flowlock] Failed to refresh topic list after claim:', refreshError);
         }
-
-        this.isProcessing = false;
     }
 
     /**
-     * 监听消息完成事件并触发下一次续写
-     * 应该在消息渲染完成后调用此方法
+     * 窗口开始压缩一个话题的上下文：请主进程让这个话题的心跳让路。
+     * 立刻返回一张凭据（主进程的答复在里面），压缩存好后交给 resumeAfterContextCompaction。
      */
-    onMessageComplete() {
-        if (!this.isActive || this.isProcessing) {
+    suspendForContextCompaction(agentId, topicId) {
+        if (!this.electronAPI?.flowlockControl) return null;
+        const granted = this.electronAPI.flowlockControl('suspend', { agentId, topicId })
+            .then(result => {
+                if (Array.isArray(result?.sessions)) this.applySessions(result.sessions);
+                return result?.lease || null;
+            })
+            .catch(error => { console.error('[Flowlock] suspend failed:', error); return null; });
+        return Object.freeze({ agentId, topicId, granted });
+    }
+
+    /** 压缩已经存好：恢复心跳。 */
+    resumeAfterContextCompaction(lease) {
+        if (!lease) return false;
+        void lease.granted.then(token => token && this.control('resume', { lease: token }))
+            .catch(error => console.error('[Flowlock] resume failed:', error));
+        return true;
+    }
+
+    /** 压缩结束（成败都算）。失败的会话保持挂起，等下一次压缩成功。 */
+    endContextCompaction(lease) {
+        if (!lease) return;
+        void lease.granted.then(token => token && this.control('compaction-ended', { lease: token }))
+            .catch(error => console.error('[Flowlock] compaction end failed:', error));
+    }
+
+    setCustomPrompt(agentId, prompt) {
+        if (!this.sessions.has(agentId)) {
+            console.warn(`[Flowlock] Cannot set prompt: no active session for ${agentId}`);
             return;
         }
+        void this.control('prompt', { agentId, prompt }).catch(error => console.error('[Flowlock] prompt failed:', error));
+    }
 
-        console.log('[Flowlock] Message complete, scheduling next continue writing.');
-        
-        // 延迟一小段时间再触发下一次续写，避免过于频繁
-        setTimeout(() => {
-            this.triggerContinueWriting();
-        }, 1000);
+    setNextHeartbeat(agentId, seconds) {
+        if (!this.sessions.has(agentId)) return;
+        void this.control('heartbeat', { agentId, seconds }).catch(error => console.error('[Flowlock] heartbeat failed:', error));
+    }
+
+    isAgentLocked(agentId) {
+        return this.sessions.get(agentId)?.status === 'active';
+    }
+
+    isTopicLocked(agentId, topicId) {
+        const session = this.sessions.get(agentId);
+        return !!(session && session.status === 'active' && session.topicId === topicId);
+    }
+
+    getLockedTopicId(agentId) {
+        const session = this.sessions.get(agentId);
+        return (session && session.status === 'active') ? session.topicId : null;
+    }
+
+    getActiveAgents() {
+        return [...this.sessions.values()].filter(session => session.status === 'active').map(session => ({
+            agentId: session.agentId,
+            topicId: session.topicId,
+            round: session.round,
+            startedAt: session.startedAt,
+            nextHeartbeatAt: session.nextHeartbeatAt
+        }));
+    }
+
+    getSession(agentId) {
+        const session = this.sessions.get(agentId);
+        return session ? { ...session } : null;
     }
 
     /**
-     * 设置随机旋转方向
-     */
-    setRandomRotation() {
-        const chatNameElement = document.getElementById('currentChatAgentName');
-        if (!chatNameElement) {
-            console.warn('[Flowlock] Chat name element not found for rotation.');
-            return;
-        }
-        
-        // 随机选择顺时针(1)或逆时针(-1)
-        const direction = Math.random() < 0.5 ? 1 : -1;
-        chatNameElement.style.setProperty('--flowlock-rotate-direction', direction);
-        
-        // 为心跳动画也设置随机旋转
-        const heartbeatRotate = Math.random() < 0.5 ? 1 : -1;
-        chatNameElement.style.setProperty('--flowlock-heartbeat-rotate', heartbeatRotate);
-        
-        console.log(`[Flowlock] Random rotation set: wave=${direction > 0 ? 'clockwise' : 'counter-clockwise'}, heartbeat=${heartbeatRotate > 0 ? 'clockwise' : 'counter-clockwise'}`);
-    }
-
-    /**
-     * 更新UI发光状态
-     * @param {boolean} shouldGlow - 是否应该发光
-     */
-    updateUIGlowState(shouldGlow) {
-        const chatNameElement = document.getElementById('currentChatAgentName');
-        if (!chatNameElement) {
-            console.warn('[Flowlock] Chat name element not found.');
-            return;
-        }
-
-        if (shouldGlow) {
-            chatNameElement.classList.add('flowlock-active');
-            
-            // 添加播放中的emoji
-            this.addPlayingEmoji(chatNameElement);
-        } else {
-            chatNameElement.classList.remove('flowlock-active');
-            
-            // 移除播放emoji
-            this.removePlayingEmoji(chatNameElement);
-            
-            // 清除旋转CSS变量
-            chatNameElement.style.removeProperty('--flowlock-rotate-direction');
-            chatNameElement.style.removeProperty('--flowlock-heartbeat-rotate');
-        }
-
-        console.log(`[Flowlock] UI glow state updated: ${shouldGlow}`);
-    }
-    
-    /**
-     * 添加播放中的emoji指示器
-     * @param {HTMLElement} element - 目标元素
-     */
-    addPlayingEmoji(element) {
-        // 检查是否已存在
-        if (element.querySelector('.flowlock-playing-emoji')) {
-            return;
-        }
-        
-        // 创建emoji元素
-        const emojiSpan = document.createElement('span');
-        emojiSpan.className = 'flowlock-playing-emoji';
-        emojiSpan.textContent = ' ▶️'; // 播放emoji
-        emojiSpan.style.marginLeft = '8px';
-        emojiSpan.style.fontSize = '0.9em';
-        emojiSpan.style.verticalAlign = 'middle';
-        
-        // 设置随机运动参数
-        this.setRandomEmojiMotion(emojiSpan);
-        
-        // 添加到元素末尾
-        element.appendChild(emojiSpan);
-        
-        console.log('[Flowlock] Playing emoji added with random motion');
-    }
-    
-    /**
-     * 为emoji设置随机运动参数
-     * @param {HTMLElement} emojiElement - emoji元素
-     */
-    setRandomEmojiMotion(emojiElement) {
-        // 随机持续时间 (2.5-4秒)
-        const duration = 2.5 + Math.random() * 1.5;
-        emojiElement.style.setProperty('--emoji-float-duration', `${duration}s`);
-        
-        // 随机X轴移动 (-4到4像素)
-        const moveX1 = Math.floor(Math.random() * 8) - 4;
-        const moveX2 = Math.floor(Math.random() * 8) - 4;
-        const moveX3 = Math.floor(Math.random() * 8) - 4;
-        emojiElement.style.setProperty('--emoji-move-x1', moveX1);
-        emojiElement.style.setProperty('--emoji-move-x2', moveX2);
-        emojiElement.style.setProperty('--emoji-move-x3', moveX3);
-        
-        // 随机Y轴移动 (-4到4像素)
-        const moveY1 = Math.floor(Math.random() * 8) - 4;
-        const moveY2 = Math.floor(Math.random() * 8) - 4;
-        const moveY3 = Math.floor(Math.random() * 8) - 4;
-        emojiElement.style.setProperty('--emoji-move-y1', moveY1);
-        emojiElement.style.setProperty('--emoji-move-y2', moveY2);
-        emojiElement.style.setProperty('--emoji-move-y3', moveY3);
-        
-        // 随机旋转角度 (-8到8度)
-        const rotate1 = Math.floor(Math.random() * 16) - 8;
-        const rotate2 = Math.floor(Math.random() * 16) - 8;
-        const rotate3 = Math.floor(Math.random() * 16) - 8;
-        emojiElement.style.setProperty('--emoji-rotate1', rotate1);
-        emojiElement.style.setProperty('--emoji-rotate2', rotate2);
-        emojiElement.style.setProperty('--emoji-rotate3', rotate3);
-        
-        console.log(`[Flowlock] Emoji motion params: duration=${duration.toFixed(2)}s, x=[${moveX1},${moveX2},${moveX3}], y=[${moveY1},${moveY2},${moveY3}], rotate=[${rotate1},${rotate2},${rotate3}]`);
-    }
-    
-    /**
-     * 移除播放emoji指示器
-     * @param {HTMLElement} element - 目标元素
-     */
-    removePlayingEmoji(element) {
-        const emojiSpan = element.querySelector('.flowlock-playing-emoji');
-        if (emojiSpan) {
-            emojiSpan.remove();
-            console.log('[Flowlock] Playing emoji removed');
-        }
-    }
-
-    /**
-     * 获取当前状态
+     * 兼容旧接口：返回全局状态
+     * 如果有任何活动 Session，返回第一个；否则返回非活动状态。
      */
     getState() {
+        for (const session of this.sessions.values()) {
+            if (session.status === 'active') {
+                return {
+                    isActive: true,
+                    isProcessing: !!session.activeMessageId,
+                    currentAgentId: session.agentId,
+                    currentTopicId: session.topicId,
+                    retryCount: session.retryCount,
+                    maxRetries: session.maxRetries,
+                    round: session.round
+                };
+            }
+        }
         return {
-            isActive: this.isActive,
-            isProcessing: this.isProcessing,
-            currentAgentId: this.currentAgentId,
-            currentTopicId: this.currentTopicId,
-            retryCount: this.retryCount,
-            hasCustomPrompt: !!this.customPrompt,
-            hasCustomPrompter: !!this.customPrompter
+            isActive: false,
+            isProcessing: false,
+            currentAgentId: null,
+            currentTopicId: null,
+            retryCount: 0,
+            maxRetries: 3,
+            round: 0
         };
+    }
+
+    /**
+     * 同步当前可见聊天标题的 Flowlock 状态。
+     * 切换 Agent 后也可无参数调用，以当前可见 Agent 的真实 Session 为准。
+     */
+    syncCurrentHeaderIndicator() {
+        const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;
+        const header = document.getElementById('currentChatAgentName');
+        if (!header) return;
+
+        const shouldActivate = currentItem?.type === 'agent'
+            && this.isAgentLocked(currentItem.id);
+        header.classList.toggle('flowlock-active', shouldActivate);
+
+        if (!shouldActivate) {
+            header.classList.remove('flowlock-heartbeat');
+            header.style.removeProperty('--flowlock-rotate-direction');
+            header.style.removeProperty('--flowlock-heartbeat-rotate');
+        }
+    }
+
+    updateCurrentHeaderIndicator(agentId, active) {
+        const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;
+        if (currentItem?.type !== 'agent' || currentItem.id !== agentId) return;
+
+        const header = document.getElementById('currentChatAgentName');
+        if (!header) return;
+
+        header.classList.toggle('flowlock-active', active);
+        header.style.setProperty('--flowlock-rotate-direction', Math.random() < 0.5 ? '-1' : '1');
+
+        if (!active) {
+            header.classList.remove('flowlock-heartbeat');
+            header.style.removeProperty('--flowlock-heartbeat-rotate');
+        }
+    }
+
+    triggerCurrentHeaderHeartbeat(agentId) {
+        const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;
+        if (currentItem?.type !== 'agent' || currentItem.id !== agentId) return;
+
+        const header = document.getElementById('currentChatAgentName');
+        if (!header) return;
+
+        header.style.setProperty('--flowlock-heartbeat-rotate', Math.random() < 0.5 ? '-1' : '1');
+        // 重置类以保证连续两次心跳均可重新触发动画。
+        header.classList.remove('flowlock-heartbeat');
+        void header.offsetWidth;
+        header.classList.add('flowlock-heartbeat');
+        setTimeout(() => header.classList.remove('flowlock-heartbeat'), 800);
+    }
+
+    /**
+     * 更新侧栏 Agent 状态指示器
+     * @param {string} agentId
+     * @param {boolean} active
+     */
+    updateSidebarIndicator(agentId, active) {
+        const escapedAgentId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(agentId)
+            : String(agentId).replace(/["\\]/g, '\\$&');
+        const itemElement = document.querySelector(`#agentList li[data-item-id="${escapedAgentId}"][data-item-type="agent"]`);
+        if (!itemElement) return;
+
+        const avatarWrapper = itemElement.querySelector('.avatar-wrapper');
+        if (!avatarWrapper) return;
+
+        if (active) {
+            avatarWrapper.classList.add('flowlock-active-ring');
+        } else {
+            avatarWrapper.classList.remove('flowlock-active-ring');
+            avatarWrapper.classList.remove('flowlock-heartbeat-ring');
+        }
+    }
+
+    /**
+     * 触发侧栏心跳动画
+     * @param {string} agentId
+     */
+    triggerSidebarHeartbeat(agentId) {
+        const escapedAgentId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(agentId)
+            : String(agentId).replace(/["\\]/g, '\\$&');
+        const itemElement = document.querySelector(`#agentList li[data-item-id="${escapedAgentId}"][data-item-type="agent"]`);
+        if (!itemElement) return;
+
+        const avatarWrapper = itemElement.querySelector('.avatar-wrapper');
+        if (!avatarWrapper) return;
+
+        avatarWrapper.classList.add('flowlock-heartbeat-ring');
+        setTimeout(() => {
+            avatarWrapper.classList.remove('flowlock-heartbeat-ring');
+        }, 800);
+    }
+
+
+    /**
+     * 页面卸载时调用：只收起显示。会话在主进程，不随窗口结束。
+     */
+    cleanup() {
+        const header = document.getElementById('currentChatAgentName');
+        header?.classList.remove('flowlock-active', 'flowlock-heartbeat');
+        this.stopEvents?.();
+        this.stopEvents = null;
+        this.sessions = new Map();
     }
 }
 
@@ -413,4 +334,4 @@ const flowlockManager = new FlowlockManager();
 // 导出到window对象供其他模块使用
 window.flowlockManager = flowlockManager;
 
-console.log('[Flowlock] Manager instance created and exposed globally.');
+console.log('[Flowlock] Manager instance created and exposed globally (display mirror).');

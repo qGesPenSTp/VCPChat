@@ -1,6 +1,67 @@
+import { mountMainChatCore } from './modules/renderer/mainChatCoreSubscription.js';
+import { mountAttachmentInteractions } from './modules/renderer/mainAttachmentInteractions.js';
+import { toTopic } from './modules/renderer/chatCoreClient.js';
+import { createInternalChatRendererFactory } from './modules/renderer/internalChatRenderer.js';
+import { createChatHistoryMutationAuthority } from './modules/chat/chatHistoryMutationAuthority.js';
+import { createStreamTransientHistory } from './modules/chat/streamTransientHistory.js';
+import { createMessageRenderer } from './modules/messageRenderer.js';
+import { createStreamProjection } from './modules/renderer/streamManager.js';
+import { unconfirmedSubmits } from './modules/renderer/unconfirmedSubmits.js';
+import { createOwnedPreloadSubscription } from './modules/renderer/ownedPreloadSubscription.js';
+import { createTopicSelectionReadiness } from './modules/renderer/topicSelectionReadiness.js';
+import { createTtsSurfaceOwner } from './modules/renderer/ttsSurfaceOwner.js';
+import { createMainChatAuxiliaryEventOwner } from './modules/renderer/mainChatAuxiliaryEventOwner.js';
+import { createMainChatFlowlockOwner } from './modules/renderer/mainChatFlowlockOwner.js';
+import { createForwardMessageOwner } from './modules/renderer/forwardMessageOwner.js';
+import { createMainChatSettingsOwner } from './modules/renderer/mainChatSettingsOwner.js';
+import { createDomListenerOwner } from './modules/renderer/domListenerOwner.js';
+import { createMainChatThemeOwner } from './modules/renderer/mainChatThemeOwner.js';
+import { createMainChatSettingsPresentationOwner } from './modules/renderer/mainChatSettingsPresentationOwner.js';
+import { createMainChatAttachmentOwner } from './modules/renderer/mainChatAttachmentOwner.js';
+import { createMainChatDraftOwner } from './modules/renderer/mainChatDraftOwner.js';
+import {
+    mountAttachmentSortable,
+} from './modules/renderer/attachmentSortable.js';
+import { getSharedAttachmentTransferCoordinator } from './modules/renderer/attachmentTransferCoordinator.js';
+import { mountInputOptimization } from './modules/renderer/inputOptimization.js';
+import { mountComposerContextPressure } from './modules/renderer/composerContextPressure.js';
+import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
+import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
+import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
+import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
+import { initWorkspaceSidePane } from './modules/renderer/sidePaneWiring.js';
+import { registerComposerCommands } from './modules/renderer/composerCommands.js';
+
+const streamManager = createStreamProjection({
+    onFrameActivityChanged: () => mainChatSendOwner.updateFrameActivity(),
+});
+const messageRenderer = createMessageRenderer({
+    streamManager,
+    subscribeHistoryChange: watchConversationHistory,
+    renderHtmlCacheMaxEntries: 2500,
+    renderHtmlCacheMaxBytes: 64 * 1024 * 1024,
+});
+import { chatManager } from './modules/chatManager.js';
+
+window.VCPLifecycleInspector?.setStreamDiagnosticsProvider?.(() => streamManager.getDiagnostics());
+
 // --- Globals ---
-let globalSettings = {
+const mainChatSettingsOwner = createMainChatSettingsOwner({ initial: {
     sidebarWidth: 260,
+    showHomeVisualBrand: true,
+    showHomeVisualTagline: true,
+    homeVisualTagline: '语义级打穿 AI、UI/UX、APP 与人类想象力的边界',
+    appearanceProfile: {
+        density: 'comfortable',
+        radius: 'small',
+        typography: 'system',
+        fontScale: 'normal',
+        contentWidth: 'full',
+        sidebarRowHeight: 46,
+        sidebarAvatarSize: 32,
+        customRadius: 10,
+        surface: 'translucent'
+    },
     enableMiddleClickQuickAction: false,
     middleClickQuickAction: '',
     enableMiddleClickAdvanced: false,
@@ -10,124 +71,107 @@ let globalSettings = {
     doNotDisturbLogMode: false, // 勿扰模式状态（已废弃，保留兼容性）
     filterEnabled: false, // 过滤总开关状态
     filterRules: [], // 过滤规则列表
+    toolAutoApprovalEnabled: false, // 工具调用默认允许总开关
+    toolAutoApprovalRules: [], // 工具调用默认允许规则列表
     enableRegenerateConfirmation: true, // 重新回复确认机制开关
     flowlockContinueDelay: 5, // 心流锁续写延迟（秒）
     enableThoughtChainInjection: false, // 元思考注入上下文开关
-};
-// Unified selected item state
-let currentSelectedItem = {
+    enableDesktopTaskNotification: false, // 后台完成单聊回复时发送系统桌面通知
+    fileKey: '',
+    enableWideChatLayout: false,
+    chatHeaderStyle: 'classic',
+    chatPresentationMode: 'bubble',
+    chatBubbleMaxWidthDefault: 82,
+    chatBubbleMaxWidthNotifications: 90,
+    chatBubbleMaxWidthNarrow: 85,
+    chatBubbleMaxWidthWideDefault: 92,
+    chatBubbleMaxWidthWideNotifications: 96,
+    chatBubbleMaxWidthWideNarrow: 92,
+    chatFontPreset: 'system',
+    chatFontCustom: '',
+    chatCodeFontPreset: 'consolas',
+    chatCodeFontCustom: '',
+    chatDiaryFontPreset: 'serif',
+    chatDiaryFontCustom: '',
+    chatToolFontPreset: 'system',
+    chatToolFontCustom: '',
+    enableUserChatBubbleUi: true,
+    showUserMetaInChatBubbleUi: true,
+    enableTurnNavigator: true,
+    voiceMode: 'local',
+    voiceInputMode: 'windows_voice_typing',
+    voiceInputShortcut: 'F7',
+    voiceLocalSettings: {
+        sovitsUrl: '',
+        sovitsKey: ''
+    },
+    voiceNetworkSettings: {
+        providerUrl: 'https://www.dmxapi.cn/v1',
+        providerKey: ''
+    }
+}, publish: () => composerContextPressureController?.refresh?.() });
+const initialSelectedItem = {
     id: null, // Can be agentId or groupId
     type: null, // 'agent' or 'group'
     name: null,
     avatarUrl: null,
     config: null // Store full config object for the selected item
 };
-let currentTopicId = null;
-let currentChatHistory = [];
+const mainChatStateAuthority = createMainChatStateAuthority(
+    { selectedItem: initialSelectedItem, topicId: null, history: [] },
+    {
+        onHistoryChange: bumpConversationHistory,
+        onSelectionChange: () => {
+            composerContextPressureController?.refresh?.();
+            reportViewedTopic();
+        },
+    }
+);
+// 主进程只用它判断“这条回复的系统通知是否多余”：把正在看的话题报上去，变了才报。
+let reportedViewedTopic = '';
+function reportViewedTopic() {
+    const scope = currentChatScope();
+    const topic = scope ? toTopic(scope) : null;
+    const key = JSON.stringify(topic);
+    if (key === reportedViewedTopic) return;
+    reportedViewedTopic = key;
+    (window.chatAPI || window.electronAPI)?.chatCoreViewing?.(topic);
+}
+const currentSelectedItemRef = mainChatStateAuthority.selectedItemRef;
+const currentTopicIdRef = mainChatStateAuthority.topicIdRef;
+const mainHistoryRef = mainChatStateAuthority.historyRef;
+const topicSelectionReadiness = createTopicSelectionReadiness();
+const chatAPI = window.chatAPI || window.electronAPI;
 
-// 暴露到window对象以便其他模块访问
-window.currentSelectedItem = currentSelectedItem;
-window.currentTopicId = currentTopicId;
-let attachedFiles = [];
-let audioContext = null;
-let currentAudioSource = null;
-let ttsAudioQueue = []; // 新增：TTS音频播放队列
-let isTtsPlaying = false; // 新增：TTS播放状态标志
-let currentPlayingMsgId = null; // 新增：跟踪当前播放的msgId以控制UI
-let currentTtsSessionId = -1; // 新增：会话ID，用于处理异步时序问题
+// Plugin-facing state is read-only; mutation authority remains here.
+Object.defineProperty(window, 'VCPMainChatState', {
+    value: Object.freeze(mainChatStateAuthority.consumer),
+    writable: false,
+    configurable: false,
+});
+const getGlobalSettings = () => mainChatSettingsOwner.get();
 
-// --- DOM Elements ---
-const itemListUl = document.getElementById('agentList'); // Renamed from agentListUl to itemListUl
-const currentChatNameH3 = document.getElementById('currentChatAgentName'); // Will show Agent or Group name
-const chatMessagesDiv = document.getElementById('chatMessages');
-const messageInput = document.getElementById('messageInput');
-const sendMessageBtn = document.getElementById('sendMessageBtn');
-const attachFileBtn = document.getElementById('attachFileBtn');
-const attachmentPreviewArea = document.getElementById('attachmentPreviewArea');
+// --- Main-window composition bindings ---
+const {
+    itemListUl, currentChatNameH3, chatMessagesDiv, messageInput, sendMessageBtn,
+    attachFileBtn, emoticonTriggerBtn, quickNewTopicBtn, attachmentPreviewArea,
+    chatInputCard, globalSettingsBtn, itemSettingsContainerTitle,
+    selectedItemNameForSettingsSpan, agentSettingsContainer, agentSettingsForm,
+    editingAgentIdInput, agentNameInput, agentAvatarInput, agentAvatarPreview,
+    agentModelInput, agentTemperatureInput,
+    agentContextTokenLimitInput, agentMaxOutputTokensInput,
+    selectItemPromptForSettings, deleteItemBtn, currentItemActionBtn,
+    clearCurrentChatBtn, toggleNotificationsBtn, notificationsSidebar,
+    vcpLogConnectionStatusDiv, notificationsListUl, sidebarTabButtons,
+    sidebarTabContents, tabContentTopics,
+    leftSidebar, rightNotificationsSidebar, resizerLeft, resizerRight,
+    agentSearchInput, toggleAssistantBtn, toggleSidebarModeBtn, openModelSelectBtn,
+    vcpSidePane, sidePaneTabs, sidePaneContentContainer,
+    toggleSidePaneChatBtn, closeSidePaneBtn, addSidePaneChatBtn,
+} = createMainChatDomBindings(document);
+let inviteAgentButtonsContainerElement;
 
-const globalSettingsBtn = document.getElementById('globalSettingsBtn');
-// 模态框及其内部元素现在延迟加载，不再在顶层缓存引用
-let globalSettingsForm = null;
-let userAvatarInput = null;
-let userAvatarPreview = null;
-
-const createNewAgentBtn = document.getElementById('createNewAgentBtn'); // Text will change
-const createNewGroupBtn = document.getElementById('createNewGroupBtn'); // New button
-
-const itemSettingsContainerTitle = document.getElementById('agentSettingsContainerTitle'); // Will be itemSettingsContainerTitle
-const selectedItemNameForSettingsSpan = document.getElementById('selectedAgentNameForSettings'); // Will show Agent or Group name
-
-// Agent specific settings elements (will be hidden if a group is selected)
-const agentSettingsContainer = document.getElementById('agentSettingsContainer');
-const agentSettingsForm = document.getElementById('agentSettingsForm');
-const editingAgentIdInput = document.getElementById('editingAgentId');
-const agentNameInput = document.getElementById('agentNameInput');
-const agentAvatarInput = document.getElementById('agentAvatarInput');
-const agentAvatarPreview = document.getElementById('agentAvatarPreview');
-const agentSystemPromptTextarea = document.getElementById('agentSystemPrompt');
-const agentModelInput = document.getElementById('agentModel');
-const agentTemperatureInput = document.getElementById('agentTemperature');
-const agentContextTokenLimitInput = document.getElementById('agentContextTokenLimit');
-const agentMaxOutputTokensInput = document.getElementById('agentMaxOutputTokens');
-
-// Group specific settings elements (placeholder, grouprenderer.js will populate)
-const groupSettingsContainer = document.getElementById('groupSettingsContainer'); // This should be the div renderer creates
-
-const selectItemPromptForSettings = document.getElementById('selectAgentPromptForSettings'); // Will be "Select an item..."
-console.log('[Renderer EARLY CHECK] selectItemPromptForSettings element:', selectItemPromptForSettings); // 添加日志
-const deleteItemBtn = document.getElementById('deleteAgentBtn'); // Will be deleteItemBtn for agent or group
-
-const currentItemActionBtn = document.getElementById('currentAgentSettingsBtn'); // Text will change (e.g. "New Topic" / "New Group Topic")
-const clearCurrentChatBtn = document.getElementById('clearCurrentChatBtn');
-const openForumBtn = document.getElementById('openForumBtn');
-const themeToggleBtn = document.getElementById('themeToggleBtn');
-const toggleNotificationsBtn = document.getElementById('toggleNotificationsBtn');
-
-const notificationsSidebar = document.getElementById('notificationsSidebar');
-const vcpLogConnectionStatusDiv = document.getElementById('vcpLogConnectionStatus');
-const notificationsListUl = document.getElementById('notificationsList');
-const clearNotificationsBtn = document.getElementById('clearNotificationsBtn');
-const doNotDisturbBtn = document.getElementById('doNotDisturbBtn');
-
-const sidebarTabButtons = document.querySelectorAll('.sidebar-tab-button');
-const sidebarTabContents = document.querySelectorAll('.sidebar-tab-content');
-const tabContentTopics = document.getElementById('tabContentTopics');
-const tabContentSettings = document.getElementById('tabContentSettings');
-
-const topicSearchInput = document.getElementById('topicSearchInput'); // Should be in tabContentTopics
-
-const leftSidebar = document.querySelector('.sidebar');
-const rightNotificationsSidebar = document.getElementById('notificationsSidebar');
-const resizerLeft = document.getElementById('resizerLeft');
-const resizerRight = document.getElementById('resizerRight');
-
-const minimizeBtn = document.getElementById('minimize-btn');
-const maximizeBtn = document.getElementById('maximize-btn');
-const restoreBtn = document.getElementById('restore-btn');
-const closeBtn = document.getElementById('close-btn');
-const settingsBtn = document.getElementById('settings-btn'); // DevTools button
-const minimizeToTrayBtn = document.getElementById('minimize-to-tray-btn');
-const agentSearchInput = document.getElementById('agentSearchInput');
-
-// Cropped file state is now managed within modules/ui-helpers.js
-
-const notificationTitleElement = document.getElementById('notificationTitle');
-const digitalClockElement = document.getElementById('digitalClock');
-const dateDisplayElement = document.getElementById('dateDisplay');
-let inviteAgentButtonsContainerElement; // 新增：邀请发言按钮容器的引用
-
-// Assistant settings elements
-const toggleAssistantBtn = document.getElementById('toggleAssistantBtn'); // New button
-// 模态框内部元素延迟加载
-let assistantAgentContainer = null;
-let assistantAgentSelect = null;
-
-// Model selection elements
-const openModelSelectBtn = document.getElementById('openModelSelectBtn');
-let modelSelectModal = null;
-let modelList = null;
-let modelSearchInput = null;
-let refreshModelsBtn = null;
+let workspaceSidePaneController = null; // 话题删除时丢弃它的侧栏标签
 
 // UI Helper functions to be passed to modules
 // The main uiHelperFunctions object is now defined in modules/ui-helpers.js
@@ -136,21 +180,329 @@ const uiHelperFunctions = window.uiHelperFunctions;
 
 
 import searchManager from './modules/searchManager.js';
-import { initialize as initializeEmoticonFixer } from './modules/renderer/emoticonUrlFixer.js';
 import * as interruptHandler from './modules/interruptHandler.js';
+import { StartupThemeGate, loadSettingsWithTimeout } from './modules/ui-system/startup-theme-gate.js';
  
 import { setupEventListeners } from './modules/event-listeners.js';
+import { createChatContext } from './modules/chat/chatContext.js';
+import { createChatRepository } from './modules/chat/chatRepository.js';
+import { createMainChatComposition } from './modules/renderer/mainChatComposition.js';
+import { createMainChatDomBindings } from './modules/renderer/mainChatDomBindings.js';
+import { createMainChatStateAuthority } from './modules/chat/mainChatStateAuthority.js';
+import {
+    bumpConversationHistory,
+    followConversationSelection,
+    watchConversationCurrent,
+    watchConversationHistory,
+} from './modules/ui-system/sources/conversation-current.js';
+import { createChatPresentationState } from './modules/chat/chatPresentationState.js';
+
+const ttsSurfaceOwner = createTtsSurfaceOwner({
+    subscribePlay: callback => chatAPI.onPlayTtsAudio(callback),
+    subscribeStop: callback => chatAPI.onStopTtsAudio(callback),
+    createAudioContext: () => new (window.AudioContext || window.webkitAudioContext)(),
+    decodeBase64: value => Uint8Array.from(atob(value), character => character.charCodeAt(0)).buffer,
+    updateSpeakingIndicator: (messageId, active) => uiHelperFunctions.updateSpeakingIndicator(messageId, active),
+    showError: message => uiHelperFunctions.showToastNotification(message, 'error'),
+});
+
+// First production seam for the Chat Kernel migration. Legacy refs remain
+// compatible while consumers move to this explicit context.
+const initialChatState = mainChatStateAuthority.snapshot();
+const chatContext = createChatContext({
+    selectedItem: initialChatState.selectedItem,
+    topicId: initialChatState.topicId,
+    history: mainHistoryRef.get()
+});
+const chatRepository = createChatRepository(chatAPI);
+const historyMutationAuthority = createChatHistoryMutationAuthority({ repository: chatRepository });
+const presentationState = createChatPresentationState({ theme: document.body.classList.contains('dark-theme') ? 'dark' : 'light', activeSurface: 'main' });
+let mainChatDomRenderer = null;
+let chatCoreClient = null;
+const ownedRendererSubscriptions = new Set();
+const mainChatDomListenerOwner = createDomListenerOwner();
+const topicListDomListenerOwner = createDomListenerOwner();
+let inputOptimizationController = null;
+let composerContextPressureController = null;
+const mainChatAttachmentOwner = createMainChatAttachmentOwner({
+    getScope: () => {
+        const selected = currentSelectedItemRef.get();
+        return { itemId: selected?.id, itemType: selected?.type, topicId: currentTopicIdRef.get() };
+    },
+    addToInactiveDraft: (scope, added) => mainChatDraftOwner.updateInactiveDraft(scope, draft => ({
+        ...draft, attachments: [...draft.attachments, ...added],
+    })),
+    renderPreview: (files, removeAttachmentAt, previewOptions = null, pendingFiles = []) => {
+        if (!previewOptions?.skipDomRebuild) {
+            const transferCoordinator = getSharedAttachmentTransferCoordinator();
+            uiHelperFunctions.updateAttachmentPreview(files, attachmentPreviewArea, removeAttachmentAt, {
+                getFiles: mainChatAttachmentOwner.get,
+                pendingFiles,
+                allowSingleItemDrag: true,
+                mountSortable: (area) => mountAttachmentSortable({
+                    container: area,
+                    itemSelector: '.attachment-preview-item:not([aria-busy])',
+                    ignoreSelector: '.file-preview-remove-btn',
+                    isLocked: () => Boolean(attachFileBtn?.disabled),
+                    electronAPI: chatAPI,
+                    transferCoordinator,
+                    transferEndpoint: {
+                        endpointKey: 'main-composer',
+                        surface: 'main',
+                        kind: 'composer',
+                        getScope: () => {
+                            const selected = currentSelectedItemRef.get();
+                            return {
+                                itemId: selected?.id || null,
+                                itemType: selected?.type || 'agent',
+                                topicId: currentTopicIdRef.get() || null,
+                            };
+                        },
+                        getAttachment: (i, uid) => mainChatAttachmentOwner.getAt(i, uid),
+                        canRemoveSource: () => !attachFileBtn?.disabled,
+                        removeSource: async ({ sourceIndex, sourceUid }) =>
+                            mainChatAttachmentOwner.removeByUidOrIndex(sourceIndex, sourceUid),
+                    },
+                    onReorder: ({ fromIndex, toIndex, orderedUids }) => mainChatAttachmentOwner.reorder(
+                        fromIndex,
+                        toIndex,
+                        { orderedUids, skipDomRebuild: true }
+                    ),
+                }),
+                onOpenAttachment: (af, index) => {
+                    const editHelper = window.VCPAttachmentEditHelper;
+                    const selected = currentSelectedItemRef.get();
+                    const topicId = currentTopicIdRef.get();
+                    const scope = selected?.id && topicId
+                        ? { itemType: selected.type || 'agent', itemId: selected.id, topicId }
+                        : {};
+                    const currentTheme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
+                    const fileType = af?.file?.type || af?._fileManagerData?.type || '';
+                    const editUid = mainChatAttachmentOwner.getEditUid(af);
+                    const attWithUid = editUid && !af?._clientEditUid ? { ...af, _clientEditUid: editUid } : af;
+                    if (fileType.startsWith('image/')) {
+                        if (editHelper?.openImageAttachment) {
+                            editHelper.openImageAttachment({
+                                attachment: attWithUid,
+                                targetKind: 'composer',
+                                attachmentIndex: index,
+                                scope,
+                                theme: currentTheme,
+                                electronAPI: chatAPI,
+                                uiHelper: uiHelperFunctions,
+                            });
+                        } else {
+                            chatAPI?.openImageViewer?.({ src: af.localPath, title: af.originalName || af.file?.name, theme: currentTheme });
+                        }
+                        return;
+                    }
+                    const currentFiles = mainChatAttachmentOwner.get();
+                    const itemHash = String(af?.hash || af?._fileManagerData?.hash || '').toLowerCase();
+                    const pendingExtraCount = itemHash
+                        ? currentFiles.filter(f => !(f.isLiveReference || f._fileManagerData?.isLiveReference)
+                            && String(f.hash || f._fileManagerData?.hash || '').toLowerCase() === itemHash).length
+                        : 1;
+                    editHelper?.openFileAttachment?.({
+                        attachment: attWithUid,
+                        targetKind: 'composer',
+                        attachmentIndex: index,
+                        scope,
+                        pendingExtraCount,
+                        electronAPI: chatAPI,
+                        uiHelper: uiHelperFunctions,
+                        doc: document,
+                    });
+                },
+            });
+        }
+        mainChatDraftOwner?.onAttachmentsChanged?.();
+        mainChatSendOwner?.update?.();
+        composerContextPressureController?.refresh?.();
+    },
+});
+const mainChatDraftOwner = createMainChatDraftOwner({
+    inputElement: messageInput,
+    attachmentOwner: mainChatAttachmentOwner,
+    selectedItemRef: currentSelectedItemRef,
+    topicIdRef: currentTopicIdRef,
+    getDefaultEmptyText: () => (chatManager?.isCanvasAutoFillActive?.() ? '{{VCPChatCanvas}}' : ''),
+    // 草稿清空后，它带着的“没等到答复的提交”记录不再用：之后再写的是新消息
+    onDraftCleared: scope => unconfirmedSubmits().forget(toTopic(scope)),
+    autoResize: () => uiHelperFunctions?.autoResizeTextarea?.(messageInput),
+    notifySendStateChanged: () => mainChatSendOwner?.update?.(),
+    syncInputOptimization: () => {
+        inputOptimizationController?.sync?.();
+        composerContextPressureController?.refresh?.();
+    },
+    chatAPI,
+});
+
+mountAttachmentInteractions({
+    currentSelectedItemRef, currentTopicIdRef, mainChatAttachmentOwner,
+    chatManager, uiHelperFunctions, chatAPI, chatInputCard,
+    attachmentPreviewArea, attachFileBtn, ownedRendererSubscriptions
+});
+const hasSubstantiveComposerText = () => {
+    const trimmed = messageInput.value.trim();
+    if (!trimmed) return false;
+    if (chatManager?.isCanvasAutoFillActive?.() && trimmed === '{{VCPChatCanvas}}') return false;
+    return true;
+};
+function currentChatScope() {
+    const selected = currentSelectedItemRef.get();
+    const topicId = currentTopicIdRef.get();
+    return selected?.id && topicId ? { itemType: selected.type, itemId: selected.id, topicId } : null;
+}
+const mainChatSendOwner = createMainChatSendOwner({
+    hasDraft: () => ['agent', 'group'].includes(currentSelectedItemRef.get()?.type)
+        && Boolean(hasSubstantiveComposerText() || mainChatAttachmentOwner.ref.get().length),
+    button: sendMessageBtn,
+    inputElement: messageInput,
+    messagesRoot: chatMessagesDiv,
+    historyRef: mainHistoryRef,
+    selectedItemRef: currentSelectedItemRef,
+    topicIdRef: currentTopicIdRef,
+    streamProjection: streamManager,
+    chatAPI,
+    getChatManager: () => chatManager,
+    notify: (message, type) => uiHelperFunctions?.showToastNotification?.(message, type),
+    // 群聊进行中的一轮（聊天核心的 queues.round）：两位成员之间没有回复在流时，按钮仍是“停止”
+    getGroupRound: (groupId, topicId) => chatCoreClient?.roundOf({ itemType: 'group', itemId: groupId, topicId }) || null,
+    // 发出后多久内按停止算“发错了”，连同提问一起撤回、放回输入框
+    getRetractWindowMs: () => {
+        const seconds = Number(mainChatSettingsOwner.get()?.stopRetractSeconds);
+        return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 3000;
+    },
+    // 主动停止后空输入框点发送，走现有续写；心流锁开着时不续写，按普通发送处理
+    continueReply: () => {
+        if (window.flowlockManager?.isAgentLocked?.(currentSelectedItemRef.get()?.id)) return false;
+        return window.handleContinueWriting?.('') ?? false;
+    },
+});
+const mainChatSettingsPresentationOwner = createMainChatSettingsPresentationOwner({
+    documentRef: document,
+    settingsOwner: mainChatSettingsOwner,
+    listenerOwner: mainChatDomListenerOwner,
+    chatAPI,
+    elements: {
+        leftSidebar,
+        rightNotificationsSidebar,
+        vcpSidePane,
+        vcpLogConnectionStatus: vcpLogConnectionStatusDiv,
+        toggleAssistant: toggleAssistantBtn,
+        toggleSidebarMode: toggleSidebarModeBtn,
+    },
+    notificationRenderer: window.notificationRenderer,
+    messageRenderer,
+    windowRef: window,
+    getSettingsManager: () => window.settingsManager,
+    getAppearance: () => window.VCPAppearance,
+    getPretextBridge: () => window.pretextBridge,
+});
+ownedRendererSubscriptions.add(mainChatSettingsPresentationOwner);
+ownedRendererSubscriptions.add(mainChatDomListenerOwner);
+ownedRendererSubscriptions.add(topicListDomListenerOwner);
+ownedRendererSubscriptions.add(mainChatAttachmentOwner);
+ownedRendererSubscriptions.add(mainChatDraftOwner);
+ownedRendererSubscriptions.add(mainChatSendOwner);
+mainChatSendOwner.update();
+mainChatDomListenerOwner.add(messageInput, 'input', () => {
+    mainChatDraftOwner.onInput();
+    mainChatSendOwner.update();
+});
+mainChatDomListenerOwner.add(window, 'beforeunload', () => mainChatDraftOwner.flushChanges());
+ownedRendererSubscriptions.add({
+    async dispose() {
+        const receipt = { promise: Promise.resolve() };
+        window.dispatchEvent(new CustomEvent('vcp-appearance-studio-dispose', { detail: receipt }));
+        await receipt.promise;
+    },
+});
+window.notificationRenderer?.configureCapabilities?.({
+    filterManager: window.filterManager,
+    listenerOwner: mainChatDomListenerOwner,
+});
+window.settingsManager?.configureCapabilities?.({ settings: mainChatSettingsOwner });
+window.weatherService?.configureCapabilities?.({ settings: mainChatSettingsOwner });
+window.dispatchEvent(new CustomEvent('vcp-appearance-studio-configure', { detail: {
+    settings: mainChatSettingsOwner,
+    appearance: window.VCPAppearance,
+    uiManager: window.uiManager,
+    presentation: Object.freeze({ normalize: normalizeChatPresentationMode, apply: applyChatPresentationMode }),
+} }));
+const mainChatThemeOwner = createMainChatThemeOwner({
+    settingsOwner: mainChatSettingsOwner,
+    documentRef: document,
+    presentationState,
+    getUiManager: () => window.uiManager,
+    matchMedia: query => window.matchMedia(query),
+    saveSettings: settings => chatAPI.saveSettings(settings),
+    pretextBridge: window.pretextBridge,
+    refreshLayout: () => messageRenderer?.refreshLayoutDependentState?.(),
+    syncControls: mainChatSettingsPresentationOwner.syncPresentationControls,
+    captureAnchor: mainChatSettingsPresentationOwner.capturePresentationAnchor,
+    restoreAnchor: mainChatSettingsPresentationOwner.restorePresentationAnchor,
+    scheduleFrame: callback => requestAnimationFrame(callback),
+    notify: (message, type) => uiHelperFunctions?.showToastNotification?.(message, type),
+});
+mainChatSettingsPresentationOwner.configureThemeOwner(mainChatThemeOwner);
+ownedRendererSubscriptions.add(mainChatThemeOwner);
+let releaseNextUiChatCapabilities = null;
+const forwardMessageOwner = createForwardMessageOwner({
+    chatAPI,
+    chatManager,
+    uiHelperFunctions,
+    getConversation: () => ({ item: currentSelectedItemRef.get(), topicId: currentTopicIdRef.get() }),
+});
+ownedRendererSubscriptions.add(forwardMessageOwner);
+const showForwardModal = message => forwardMessageOwner.show(message);
+
+const createOwnedInternalChatRenderer = createInternalChatRendererFactory({
+    currentSelectedItemRef, currentTopicIdRef, getGlobalSettings, chatRepository,
+    historyMutationAuthority, uiHelperFunctions, chatAPI, getMarked: () => markedInstance,
+});
+
+const startupThemeGate = new StartupThemeGate({
+    document,
+    applyTheme: applyInitialThemeClass,
+    statusElement: document.getElementById('startupInitializationStatus'),
+});
+mainChatSettingsPresentationOwner.configureStartup({
+    loadSettings: loadSettingsWithTimeout,
+    startupThemeGate,
+});
  
  // --- Initialization ---
- document.addEventListener('DOMContentLoaded', async () => {
+ mainChatDomListenerOwner.add(document, 'DOMContentLoaded', async () => {
+    window.notificationRenderer?.configureCapabilities?.({
+        filterManager: window.filterManager,
+        listenerOwner: mainChatDomListenerOwner,
+    });
     // Initialize Emoticon Manager
     if (window.emoticonManager) {
         window.emoticonManager.initialize({
             emoticonPanel: document.getElementById('emoticonPanel'),
-            messageInput: document.getElementById('messageInput'),
+            messageInput,
         });
     } else {
         console.error('[RENDERER_INIT] emoticonManager module not found!');
+    }
+
+    // Initialize App Tray Manager
+    if (window.trayManager) {
+        window.trayManager.init();
+    } else {
+        console.error('[RENDERER_INIT] trayManager module not found!');
+    }
+
+    // 通知面板分组、待审批横幅与筛选（卡片仍由 notificationRenderer 生成）
+    // 有工作区侧栏时铃铛隐藏，待审批角标挂到侧栏按钮上
+    window.notificationCenter?.mount?.({ document, bellButton: document.getElementById('toggleSidePaneChatBtn') || undefined });
+
+    if (window.topTabManager) {
+        window.topTabManager.init();
+    } else {
+        console.error('[RENDERER_INIT] topTabManager module not found!');
     }
 
     // 确保在GroupRenderer初始化之前，其容器已准备好
@@ -163,15 +515,15 @@ import { setupEventListeners } from './modules/event-listeners.js';
             elements: {
                 itemListUl: itemListUl,
             },
-            electronAPI: window.electronAPI,
+            electronAPI: chatAPI,
             refs: {
-                currentSelectedItemRef: { get: () => currentSelectedItem },
+                currentSelectedItemRef,
             },
             mainRendererFunctions: {
                 selectItem: (itemId, itemType, itemName, itemAvatarUrl, itemFullConfig) => {
                     // Delayed binding - chatManager will be available when this is called
-                    if (window.chatManager) {
-                        return window.chatManager.selectItem(itemId, itemType, itemName, itemAvatarUrl, itemFullConfig);
+                    if (chatManager) {
+                        return chatManager.selectItem(itemId, itemType, itemName, itemAvatarUrl, itemFullConfig);
                     } else {
                         console.error('[ItemListManager] chatManager not available for selectItem');
                     }
@@ -199,34 +551,21 @@ import { setupEventListeners } from './modules/event-listeners.js';
             selectedItemNameForSettingsSpan: selectedItemNameForSettingsSpan, // 新增：传递这个引用
             itemListUl: itemListUl,
         };
-        console.log('[Renderer PRE-INIT GroupRenderer] mainRendererElements to be passed:', mainRendererElementsForGroupRenderer);
-        console.log('[Renderer PRE-INIT GroupRenderer] selectItemPromptForSettings within that object:', mainRendererElementsForGroupRenderer.selectItemPromptForSettings);
 
         window.GroupRenderer.init({
-            electronAPI: window.electronAPI,
-            globalSettingsRef: { get: () => globalSettings, set: (newSettings) => globalSettings = newSettings },
-            currentSelectedItemRef: {
-                get: () => currentSelectedItem,
-                set: (val) => {
-                    currentSelectedItem = val;
-                    window.currentSelectedItem = val;
-                }
-            },
-            currentTopicIdRef: {
-                get: () => currentTopicId,
-                set: (val) => {
-                    currentTopicId = val;
-                    window.currentTopicId = val;
-                }
-            },
-            messageRenderer: window.messageRenderer, // Will be initialized later, pass ref
+            electronAPI: chatAPI,
+            globalSettingsRef: mainChatSettingsOwner.ref,
+            currentSelectedItemRef,
+            currentTopicIdRef,
+            currentChatHistoryRef: mainHistoryRef,
+            messageRenderer, // Explicit provider; initialized below
             uiHelper: uiHelperFunctions,
             mainRendererElements: mainRendererElementsForGroupRenderer, // 使用构造好的对象
             mainRendererFunctions: { // Pass shared functions with delayed binding
                 loadItems: () => window.itemListManager ? window.itemListManager.loadItems() : console.error('[GroupRenderer] itemListManager not available'),
                 selectItem: (itemId, itemType, itemName, itemAvatarUrl, itemFullConfig) => {
-                    if (window.chatManager) {
-                        return window.chatManager.selectItem(itemId, itemType, itemName, itemAvatarUrl, itemFullConfig);
+                    if (chatManager) {
+                        return chatManager.selectItem(itemId, itemType, itemName, itemAvatarUrl, itemFullConfig);
                     } else {
                         console.error('[GroupRenderer] chatManager not available for selectItem');
                     }
@@ -234,15 +573,16 @@ import { setupEventListeners } from './modules/event-listeners.js';
                 highlightActiveItem: (itemId, itemType) => window.itemListManager ? window.itemListManager.highlightActiveItem(itemId, itemType) : console.error('[GroupRenderer] itemListManager not available'),
                 displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),
                 loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),
-                getAttachedFiles: () => attachedFiles,
-                clearAttachedFiles: () => { attachedFiles.length = 0; },
-                updateAttachmentPreview: () => uiHelperFunctions.updateAttachmentPreview(attachedFiles, attachmentPreviewArea),
+                getAttachedFiles: mainChatAttachmentOwner.get,
+                unconfirmedSubmits: unconfirmedSubmits(),
+                clearAttachedFiles: mainChatAttachmentOwner.clear,
+                updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
                 setCroppedFile: uiHelperFunctions.setCroppedFile,
                 getCroppedFile: uiHelperFunctions.getCroppedFile,
-                setCurrentChatHistory: (history) => currentChatHistory = history,
+                setCurrentChatHistory: history => mainHistoryRef.set(history),
                 displayTopicTimestampBubble: (itemId, itemType, topicId) => {
-                    if (window.chatManager) {
-                        return window.chatManager.displayTopicTimestampBubble(itemId, itemType, topicId);
+                    if (chatManager) {
+                        return chatManager.displayTopicTimestampBubble(itemId, itemType, topicId);
                     } else {
                         console.error('[GroupRenderer] chatManager not available for displayTopicTimestampBubble');
                     }
@@ -252,59 +592,91 @@ import { setupEventListeners } from './modules/event-listeners.js';
             },
             inviteAgentButtonsContainerRef: { get: () => inviteAgentButtonsContainerElement }, // 新增：传递引用
         });
-        console.log('[Renderer POST-INIT GroupRenderer] window.GroupRenderer.init has been called.');
     } else {
         console.error('[RENDERER_INIT] GroupRenderer module not found!');
     }
 
     // Initialize other modules after GroupRenderer, in case they depend on its setup
-    if (window.messageRenderer) {
-        interruptHandler.initialize(window.electronAPI);
+    if (messageRenderer) {
+        interruptHandler.initialize(chatAPI);
 
-        window.messageRenderer.initializeMessageRenderer({
-            currentChatHistoryRef: { get: () => currentChatHistory, set: (val) => currentChatHistory = val },
-            currentSelectedItemRef: {
-                get: () => currentSelectedItem,
-                set: (val) => {
-                    currentSelectedItem = val;
-                    window.currentSelectedItem = val;
-                }
-            },
-            currentTopicIdRef: {
-                get: () => currentTopicId,
-                set: (val) => {
-                    currentTopicId = val;
-                    window.currentTopicId = val;
-                }
-            },
-            globalSettingsRef: { get: () => globalSettings, set: (newSettings) => globalSettings = newSettings },
-            chatMessagesDiv: chatMessagesDiv,
-            electronAPI: window.electronAPI,
-            markedInstance: markedInstance, // Assuming marked.js is loaded
+        const transientStreamHistory = createStreamTransientHistory({
+            repository: chatRepository,
+            currentHistory: { get: mainHistoryRef.get, replace: mainHistoryRef.set },
+        });
+        const renderDependencies = {
+            chatRepository,
+            historyMutationAuthority,
+            currentChatHistoryRef: mainHistoryRef,
+            transientStreamHistory,
+            currentSelectedItemRef,
+            currentTopicIdRef,
+            globalSettingsRef: mainChatSettingsOwner.ref,
+            chatMessagesDiv,
+            electronAPI: chatAPI,
+            markedInstance,
+            morphdom: window.morphdom,
+            pretextBridge: window.pretextBridge,
+            flowlockProtocol: window.flowlockProtocol,
             uiHelper: uiHelperFunctions,
-            interruptHandler: interruptHandler, // Pass the handler
-            summarizeTopicFromMessages: (messages, agentName) => {
-                // Directly use the function from the summarizer module, which should be on the window scope
-                if (typeof window.summarizeTopicFromMessages === 'function') {
-                    return window.summarizeTopicFromMessages(messages, agentName);
-                } else {
-                    console.error('[MessageRenderer] summarizeTopicFromMessages function not found on window scope.');
-                    return `关于 "${messages.find(m=>m.role==='user')?.content.substring(0,15) || '...'}" (备用)`;
+            showForwardModal,
+            ensureAudioContext: ttsSurfaceOwner.ensureAudioContext,
+            interruptHandler,
+            messageCommands: {
+                processFilesData: (...args) => chatManager.processFilesData(...args),
+                addAttachmentsToMessage: (...args) => chatManager.addAttachmentsToMessage(...args),
+                insertAttachmentsToMessage: (...args) => chatManager.insertAttachmentsToMessage(...args),
+                transferAttachmentBetweenMessages: (...args) => chatManager.transferAttachmentBetweenMessages(...args),
+                isMessageAttachmentLocked: (...args) => chatManager.isMessageAttachmentLocked(...args),
+                removeAttachmentFromMessage: (...args) => chatManager.removeAttachmentFromMessage(...args),
+                toggleAttachmentVisibilityInMessage: (...args) => chatManager.toggleAttachmentVisibilityInMessage(...args),
+                replaceAttachmentInMessage: (...args) => chatManager.replaceAttachmentInMessage(...args),
+                reorderAttachmentsInMessage: (...args) => chatManager.reorderAttachmentsInMessage(...args),
+                syncNextUiEmptyStateWithMessages: (...args) => chatManager.syncNextUiEmptyStateWithMessages(...args),
+                handleSendMessage: (...args) => chatManager.handleSendMessage(...args),
+                updateSendButtonState: mainChatSendOwner.update,
+            },
+            // 主窗口的话题命名在主进程（topicAutoTitle）；这一项只为满足渲染依赖的形状。
+            summarizeTopicFromMessages: async () => null,
+            handleCreateBranch: selectedMessage => chatManager?.handleCreateBranch(selectedMessage),
+        };
+        const mainComposition = createMainChatComposition({
+            root: chatMessagesDiv,
+            messageInput,
+            messageRenderer,
+            streamProjection: streamManager,
+            chatRepository,
+            presentationState,
+            renderDependencies,
+            chatManager,
+            currentSelection: currentSelectedItemRef.get,
+            currentTopicId: currentTopicIdRef.get,
+            chatWindow: window,
+            interrupt: mainChatSendOwner.interrupt,
+            showForwardModal,
+            provideCapabilities: window.VCPNextShellController?.provideChatCapabilities,
+            capabilitySnapshot: () => Object.freeze({
+                selectedItem: currentSelectedItemRef.get(),
+                topicId: currentTopicIdRef.get(),
+            }),
+            settings: mainChatSettingsOwner,
+            createInternalRenderer: createOwnedInternalChatRenderer,
+            disposeCapabilities: async () => {
+                releaseNextUiChatCapabilities?.();
+                releaseNextUiChatCapabilities = null;
+                const subscriptions = [...ownedRendererSubscriptions].reverse();
+                ownedRendererSubscriptions.clear();
+                for (const subscription of subscriptions) {
+                    try {
+                        await subscription.dispose();
+                    } catch (error) {
+                        console.error('[Renderer] Owned capability disposal failed:', error);
+                    }
                 }
             },
-            handleCreateBranch: (selectedMessage) => {
-                if (window.chatManager) {
-                    return window.chatManager.handleCreateBranch(selectedMessage);
-                } else {
-                    console.error('[MessageRenderer] chatManager not available for handleCreateBranch');
-                }
-            }
         });
-
-        // Pass the new function to the context menu
-        window.messageRenderer.setContextMenuDependencies({
-            showForwardModal: showForwardModal,
-        });
+        mainChatDomRenderer = mainComposition.domRenderer;
+        releaseNextUiChatCapabilities = mainComposition.releaseCapabilities;
 
     } else {
         console.error('[RENDERER_INIT] messageRenderer module not found!');
@@ -313,25 +685,207 @@ import { setupEventListeners } from './modules/event-listeners.js';
     if (window.inputEnhancer) {
         window.inputEnhancer.initializeInputEnhancer({
             messageInput: messageInput,
-            electronAPI: window.electronAPI,
-            attachedFiles: { get: () => attachedFiles, set: (val) => attachedFiles = val },
-            updateAttachmentPreview: () => uiHelperFunctions.updateAttachmentPreview(attachedFiles, attachmentPreviewArea),
-            getCurrentAgentId: () => currentSelectedItem.id, // Corrected: pass a function that returns the ID
-            getCurrentTopicId: () => currentTopicId,
+            dropTargetElement: chatInputCard,
+            electronAPI: chatAPI,
+            attachedFiles: mainChatAttachmentOwner.ref,
+            updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
+            getCurrentAgentId: () => currentSelectedItemRef.get()?.id,
+            getConversationOwner: () => {
+                const item = currentSelectedItemRef.get();
+                return item ? { type: item.type, id: item.id } : null;
+            },
+            getCurrentTopicId: currentTopicIdRef.get,
             uiHelper: uiHelperFunctions,
+            listenerOwner: mainChatDomListenerOwner,
         });
+        ownedRendererSubscriptions.add({ dispose: () => window.inputEnhancer.dispose?.() });
     } else {
         console.error('[RENDERER_INIT] inputEnhancer module not found!');
     }
 
+    if (window.ComposerModelSelect) {
+        const composerModelSelect = window.ComposerModelSelect.init({
+            electronAPI: window.electronAPI || chatAPI,
+            selectedItemRef: currentSelectedItemRef,
+            nameObserveTarget: currentChatNameH3,
+            sendMessageBtn,
+            chatManager,
+        });
+        ownedRendererSubscriptions.add({ dispose: () => composerModelSelect.dispose?.() });
+    }
 
-    window.electronAPI.onVCPLogStatus((statusUpdate) => {
-        if (window.notificationRenderer) {
-            window.notificationRenderer.updateVCPLogStatus(statusUpdate, vcpLogConnectionStatusDiv);
-        }
+    const inputOptimization = mountInputOptimization({
+        button: document.getElementById('optimizeInputBtn'),
+        input: messageInput,
+        getSettings: getGlobalSettings,
+        getAttachments: mainChatAttachmentOwner.get,
+        getScope: () => ['agent', 'group'].includes(currentSelectedItemRef.get()?.type)
+            ? mainChatStateAuthority.getConversationRevision() : null,
+        electronAPI: chatAPI,
+        notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
     });
-    window.electronAPI.onVCPLogMessage((logData) => {
-        if (window.notificationRenderer) {
+    inputOptimizationController = inputOptimization;
+    ownedRendererSubscriptions.add(inputOptimization);
+
+    composerContextPressureController = mountComposerContextPressure({
+        button: document.getElementById('contextPressureBtn'),
+        composerCard: chatInputCard,
+        input: messageInput,
+        getSelectedItem: currentSelectedItemRef.get,
+        getTopicId: currentTopicIdRef.get,
+        getHistory: mainHistoryRef.get,
+        getSettings: getGlobalSettings,
+        getAttachments: mainChatAttachmentOwner.get,
+        isCompactionBusy: () => chatManager?.isContextCompacting?.() === true,
+        getCompactionBlockReason: () => chatManager?.getContextCompactionBlockReason?.(),
+        onCompact: () => chatManager?.compactContext?.(),
+        watchConversationCurrent,
+        followConversationSelection: callback => followConversationSelection(chatManager, callback),
+        onExternalSettingsUpdated: chatAPI.onSettingsExternalUpdated,
+        notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
+    });
+    ownedRendererSubscriptions.add(composerContextPressureController);
+
+    // 「显示提问导航条」设置：关掉时整个卸载（不留观察器），设置加载或保存后按新值挂上或卸下
+    let conversationTurnNavigator = null;
+    const syncConversationTurnNavigator = () => {
+        const enabled = getGlobalSettings().enableTurnNavigator !== false;
+        if (enabled === (conversationTurnNavigator !== null)) return;
+        if (!enabled) {
+            conversationTurnNavigator.dispose();
+            conversationTurnNavigator = null;
+            return;
+        }
+        conversationTurnNavigator = createConversationTurnNavigator({
+            document,
+            messagesRoot: chatMessagesDiv,
+            outlineScope: () => [currentSelectedItemRef.get()?.id, currentTopicIdRef.get()],
+            readOutline: (...args) => chatAPI.getTopicOutline(...args),
+            releaseFollow: () => uiHelperFunctions.releaseChatScrollFollow?.(),
+            bookmarkIO: chatAPI.setTurnMark && {
+                type: () => currentSelectedItemRef.get()?.type,
+                read: scope => chatAPI.getTurnMarks(scope),
+                subscribe: chatAPI.onTurnMarksChanged,
+                write: (scope, id, color) => chatAPI.setTurnMark(scope, id, color),
+                error: () => uiHelperFunctions.showToastNotification('楼层标记读写失败，请检查话题目录和 bookmarks.json。', 'error'),
+            },
+            onJumpUnavailable: () => uiHelperFunctions.showToastNotification('目标楼层尚未就绪或已变更，请稍后重试。', 'info'),
+            onJump: ({ id, assistantIds }) => {
+                const selected = currentSelectedItemRef.get();
+                if (selected?.type !== 'agent') return;
+                const topicId = currentTopicIdRef.get();
+                const conversationKey = selected.id && topicId ? `${selected.id}__${topicId}` : '';
+                window.VCPContributions?.commands?.execute?.('sidepane.sync-trajectory-turn', {
+                    userMessageId: id,
+                    assistantIds,
+                    conversationKey,
+                });
+            },
+        });
+        conversationTurnNavigator.mount();
+    };
+    syncConversationTurnNavigator();
+    if (chatAPI.onTopicActivityChanged) {
+        ownedRendererSubscriptions.add(createOwnedPreloadSubscription({
+            subscribe: chatAPI.onTopicActivityChanged,
+            consume: ({ itemType, itemId, topicId }) => {
+                const selected = currentSelectedItemRef.get();
+                if (selected?.type === itemType && selected.id === itemId && currentTopicIdRef.get() === topicId) {
+                    conversationTurnNavigator?.invalidateOutline();
+                }
+            },
+        }));
+    }
+    window.addEventListener('global-settings-updated', syncConversationTurnNavigator);
+    const handleTypedSettingsCommitted = event => {
+        const committedPatch = event?.detail?.patch;
+        if (!committedPatch || typeof committedPatch !== 'object' || Object.keys(committedPatch).length === 0) return;
+        mainChatSettingsOwner.merge(committedPatch);
+        if ('enableInputOptimization' in committedPatch || 'inputOptimizationModel' in committedPatch) inputOptimization.sync();
+        if ('enableTurnNavigator' in committedPatch) {
+            syncConversationTurnNavigator();
+        }
+    };
+    window.addEventListener('vcp-typed-settings-committed', handleTypedSettingsCommitted);
+    ownedRendererSubscriptions.add({ dispose: () => {
+        window.removeEventListener('global-settings-updated', syncConversationTurnNavigator);
+        window.removeEventListener('vcp-typed-settings-committed', handleTypedSettingsCommitted);
+        conversationTurnNavigator?.dispose();
+        conversationTurnNavigator = null;
+    } });
+    const chatBackToBottom = createChatBackToBottom({ document, uiHelper: uiHelperFunctions, messagesRoot: chatMessagesDiv });
+    chatBackToBottom.mount();
+    ownedRendererSubscriptions.add({ dispose: () => chatBackToBottom.dispose() });
+    const chatComposerInset = createChatComposerInset({ document, uiHelper: uiHelperFunctions });
+    chatComposerInset.mount();
+    ownedRendererSubscriptions.add({ dispose: () => chatComposerInset.dispose() });
+    ownedRendererSubscriptions.add(registerComposerCommands({
+        win: window,
+        messageInput,
+        selectedItemRef: currentSelectedItemRef,
+        topicIdRef: currentTopicIdRef,
+        uiHelper: uiHelperFunctions,
+        chatAPI,
+        attachedFilesRef: mainChatAttachmentOwner.ref,
+        updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
+        getSidePaneController: () => workspaceSidePaneController,
+    }));
+    if (typeof chatAPI?.onSourceChatHandoff === 'function') {
+        ownedRendererSubscriptions.add(createOwnedPreloadSubscription({
+            subscribe: chatAPI.onSourceChatHandoff,
+            consume: async (envelope) => {
+                const requestId = envelope?.requestId;
+                let result;
+                try {
+                    const commands = window.VCPContributions?.commands;
+                    const cmd = commands?.get?.('composer.accept-code-context');
+                    result = cmd
+                        ? await commands.execute('composer.accept-code-context', envelope)
+                        : { ok: false, code: 'NO_HANDLER', error: '主窗口尚未就绪。' };
+                } catch (error) {
+                    result = { ok: false, code: 'HANDLER_ERROR', error: error?.message || String(error) };
+                }
+                if (requestId && typeof chatAPI.sourceChatHandoffAck === 'function') {
+                    await chatAPI.sourceChatHandoffAck(requestId, result).catch(() => {});
+                }
+            },
+        }));
+    }
+
+    const insertSharedText = (sharedText, append = false) => {
+        if (!messageInput || typeof sharedText !== 'string' || !sharedText) return false;
+        const draft = messageInput.value;
+        const start = !append && Number.isInteger(messageInput.selectionStart) ? messageInput.selectionStart : draft.length;
+        const end = !append && Number.isInteger(messageInput.selectionEnd) ? messageInput.selectionEnd : start;
+        const before = draft.slice(0, start);
+        const separator = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+        messageInput.setRangeText(`${separator}${sharedText}`, start, end, 'end');
+        messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+        messageInput.focus();
+        uiHelperFunctions?.showToastNotification?.('Loom 页面文本已加入输入框。', 'success');
+        return true;
+    };
+    const createBrowserShareDelivery = () => {
+        const item = currentSelectedItemRef.get();
+        const topicId = currentTopicIdRef.get();
+        if (!item?.id || !topicId || !['agent', 'group'].includes(item.type)) return null;
+        return text => {
+            const current = currentSelectedItemRef.get();
+            return current?.id === item.id && current.type === item.type && currentTopicIdRef.get() === topicId &&
+                insertSharedText(text, true);
+        };
+    };
+    const auxiliaryEventOwner = createMainChatAuxiliaryEventOwner({
+        subscriptions: {
+            loomShareText: chatAPI?.onLoomShareTextToInput,
+            logStatus: chatAPI?.onVCPLogStatus,
+            logMessage: chatAPI?.onVCPLogMessage,
+            groupTopicUpdated: chatAPI?.onVCPGroupTopicUpdated,
+        },
+        insertSharedText: text => insertSharedText(text),
+        consumeLogStatus: statusUpdate => window.notificationRenderer?.updateVCPLogStatus(statusUpdate, vcpLogConnectionStatusDiv),
+        consumeLogMessage: logData => {
+            if (!window.notificationRenderer) return;
             const computedStyle = getComputedStyle(document.body);
             const themeColors = {
                 notificationBg: computedStyle.getPropertyValue('--notification-bg').trim(),
@@ -343,396 +897,92 @@ import { setupEventListeners } from './modules/event-listeners.js';
             };
             // 修复：只传递一个 logData 参数，第二个参数显式传递 null，以匹配 preload 定义
             window.notificationRenderer.renderVCPLogNotification(logData, null, notificationsListUl, themeColors);
-        }
-    });
-
-    // Unified listener for all VCP stream events (agent and group)
-    window.electronAPI.onVCPStreamEvent(async (eventData) => {
-        if (!window.messageRenderer) {
-            console.error("onVCPStreamEvent: messageRenderer not available.");
-            return;
-        }
-
-        const { type, messageId, context, chunk, error, finish_reason, fullResponse } = eventData;
-
-        if (!messageId) {
-            console.error("onVCPStreamEvent: Received event without a messageId. Cannot process.", eventData);
-            return;
-        }
-
-        // --- Asynchronous Logic: Update data model regardless of UI state ---
-        // This is where you would update a global or context-specific data store
-        // For now, we pass the context to the messageRenderer which handles the history array.
-
-        // --- UI Logic: Only render if the message's context matches the current view ---
-        // Directly use the global variables `currentSelectedItem` and `currentTopicId` from the renderer's scope.
-        // The `...Ref` objects are not defined in this scope.
-        const isRelevantToCurrentView = context &&
-            currentSelectedItem && // Ensure currentSelectedItem is not null
-            (context.groupId ? context.groupId === currentSelectedItem.id : context.agentId === currentSelectedItem.id) &&
-            context.topicId === currentTopicId;
-
-        // console.log(`[onVCPStreamEvent] Received event type '${type}' for msg ${messageId}. Relevant to current view: ${isRelevantToCurrentView}`, context);
-
-        // Data model updates should ALWAYS happen, regardless of the current view.
-        // UI updates (creating new DOM elements) should only happen if the view is relevant.
-        switch (type) {
-            case 'data':
-                window.messageRenderer.appendStreamChunk(messageId, chunk, context);
-                break;
-
-            case 'end':
-                window.messageRenderer.finalizeStreamedMessage(messageId, finish_reason || 'completed', context);
-                if (context && !context.isGroupMessage) {
-                    // This can run in the background
-                    await window.chatManager.attemptTopicSummarizationIfNeeded();
-                }
-                
-                // --- Flowlock: 检查是否需要自动触发续写 ---
-                if (window.flowlockManager) {
-                    const flowlockState = window.flowlockManager.getState();
-                    console.log('[Flowlock] End event received. State:', flowlockState, 'isRelevantToCurrentView:', isRelevantToCurrentView);
-                    
-                    if (flowlockState.isActive && !flowlockState.isProcessing && isRelevantToCurrentView) {
-                        console.log('[Flowlock] ✓ All conditions met, triggering continue writing...');
-                        
-                        // 使用全局设置中的延迟
-                        const delaySeconds = globalSettings.flowlockContinueDelay !== undefined ? globalSettings.flowlockContinueDelay : 5;
-                        const delayMilliseconds = delaySeconds * 1000;
-                        console.log(`[Flowlock] Using delay of ${delaySeconds}s (${delayMilliseconds}ms)`);
-
-                        // 延迟指定时间确保消息完全渲染，然后直接调用续写函数
-                        setTimeout(() => {
-                            if (window.flowlockManager && window.flowlockManager.getState().isActive) {
-                                console.log('[Flowlock] Calling handleContinueWriting now...');
-                                
-                                // 触发心跳动画
-                                const chatNameElement = document.getElementById('currentChatAgentName');
-                                if (chatNameElement) {
-                                    chatNameElement.classList.add('flowlock-heartbeat');
-                                    // 动画结束后移除类
-                                    setTimeout(() => {
-                                        chatNameElement.classList.remove('flowlock-heartbeat');
-                                    }, 800);
-                                }
-                                
-                                // 获取输入框内容作为提示词
-                                const messageInput = document.getElementById('messageInput');
-                                const customPrompt = messageInput ? messageInput.value.trim() : '';
-                                console.log('[Flowlock] Using custom prompt from input:', customPrompt || '(empty, will use default)');
-                                
-                                // 直接调用续写函数，使用输入框内容或空字符串（将使用默认提示词）
-                                if (window.handleContinueWriting) {
-                                    window.flowlockManager.isProcessing = true;
-                                    window.handleContinueWriting(customPrompt).then(() => {
-                                        console.log('[Flowlock] Continue writing completed');
-                                        window.flowlockManager.isProcessing = false;
-                                        window.flowlockManager.retryCount = 0; // 重置重试计数
-                                    }).catch((error) => {
-                                        console.error('[Flowlock] Continue writing failed:', error);
-                                        window.flowlockManager.isProcessing = false;
-                                        window.flowlockManager.retryCount++;
-                                        
-                                        if (window.flowlockManager.retryCount >= window.flowlockManager.maxRetries) {
-                                            console.error('[Flowlock] Max retries reached, stopping flowlock');
-                                            if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                                                window.uiHelperFunctions.showToastNotification('心流锁续写失败次数过多，已自动停止', 'error');
-                                            }
-                                            window.flowlockManager.stop();
-                                        } else {
-                                            console.log(`[Flowlock] Retry ${window.flowlockManager.retryCount}/${window.flowlockManager.maxRetries}`);
-                                            if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                                                window.uiHelperFunctions.showToastNotification(`心流锁续写失败，正在重试 (${window.flowlockManager.retryCount}/${window.flowlockManager.maxRetries})`, 'warning');
-                                            }
-                                        }
-                                    });
-                                } else {
-                                    console.error('[Flowlock] handleContinueWriting function not found!');
-                                }
-                            } else {
-                                console.log('[Flowlock] Flowlock was stopped before timeout, skipping continue writing');
-                            }
-                        }, delayMilliseconds);
-                    } else {
-                        console.log('[Flowlock] Conditions not met:', {
-                            isActive: flowlockState.isActive,
-                            isProcessing: flowlockState.isProcessing,
-                            isRelevantToCurrentView: isRelevantToCurrentView
-                        });
-                    }
-                }
-                break;
-
-            case 'error':
-                console.error('VCP Stream Error on ID', messageId, ':', error, 'Context:', context);
-                window.messageRenderer.finalizeStreamedMessage(messageId, 'error', context);
-                
-                // --- Flowlock: 处理错误情况，重置状态并可能触发下一次续写 ---
-                if (window.flowlockManager) {
-                    const flowlockState = window.flowlockManager.getState();
-                    console.log('[Flowlock] Error event received. State:', flowlockState, 'isRelevantToCurrentView:', isRelevantToCurrentView);
-                    
-                    // 重置processing状态
-                    if (window.flowlockManager.isProcessing) {
-                        console.log('[Flowlock] Resetting isProcessing state due to error');
-                        window.flowlockManager.isProcessing = false;
-                    }
-                    
-                    // 如果心流锁仍然激活且相关，触发下一次续写（即使出错也继续）
-                    if (flowlockState.isActive && isRelevantToCurrentView) {
-                        console.log('[Flowlock] Flowlock still active after error, will trigger next continue writing');
-                        
-                        const errorDelaySeconds = globalSettings.flowlockContinueDelay !== undefined ? globalSettings.flowlockContinueDelay : 5;
-                        const errorDelayMilliseconds = errorDelaySeconds * 1000;
-                        console.log(`[Flowlock] Using error recovery delay of ${errorDelaySeconds}s (${errorDelayMilliseconds}ms)`);
-
-                        setTimeout(() => {
-                            if (window.flowlockManager && window.flowlockManager.getState().isActive) {
-                                console.log('[Flowlock] Triggering continue writing after error...');
-                                
-                                // 触发心跳动画
-                                const chatNameElement = document.getElementById('currentChatAgentName');
-                                if (chatNameElement) {
-                                    chatNameElement.classList.add('flowlock-heartbeat');
-                                    setTimeout(() => {
-                                        chatNameElement.classList.remove('flowlock-heartbeat');
-                                    }, 800);
-                                }
-                                
-                                // 获取输入框内容作为提示词
-                                const messageInput = document.getElementById('messageInput');
-                                const customPrompt = messageInput ? messageInput.value.trim() : '';
-                                console.log('[Flowlock] Using custom prompt from input:', customPrompt || '(empty, will use default)');
-                                
-                                // 触发续写
-                                if (window.handleContinueWriting) {
-                                    window.flowlockManager.isProcessing = true;
-                                    window.handleContinueWriting(customPrompt).then(() => {
-                                        console.log('[Flowlock] Continue writing completed after error recovery');
-                                        window.flowlockManager.isProcessing = false;
-                                        window.flowlockManager.retryCount = 0;
-                                    }).catch((error) => {
-                                        console.error('[Flowlock] Continue writing failed after error recovery:', error);
-                                        window.flowlockManager.isProcessing = false;
-                                        window.flowlockManager.retryCount++;
-                                        
-                                        if (window.flowlockManager.retryCount >= window.flowlockManager.maxRetries) {
-                                            console.error('[Flowlock] Max retries reached, stopping flowlock');
-                                            if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                                                window.uiHelperFunctions.showToastNotification('心流锁续写失败次数过多，已自动停止', 'error');
-                                            }
-                                            window.flowlockManager.stop();
-                                        }
-                                    });
-                                }
-                            }
-                        }, errorDelayMilliseconds);
-                    }
-                }
-                
-                if (isRelevantToCurrentView) {
-                    const errorMsgItem = document.querySelector(`.message-item[data-message-id="${messageId}"] .md-content`);
-                    if (errorMsgItem) {
-                        errorMsgItem.innerHTML += `<p><strong style="color: red;">流错误: ${error}</strong></p>`;
-                    } else {
-                        window.messageRenderer.renderMessage({
-                            role: 'system',
-                            content: `流处理错误 (ID: ${messageId}): ${error}`,
-                            timestamp: Date.now(),
-                            id: `err_${messageId}`
-                        });
-                    }
-                }
-                break;
-            
-            // These events create new message bubbles, so they should only execute if the view is relevant.
-            case 'agent_thinking':
-                // Use startStreamingMessage for both visible and non-visible chats to ensure proper initialization
-                console.log(`[Renderer onVCPStreamEvent AGENT_THINKING] Initializing streaming for ${context.agentName} (msgId: ${messageId})`);
-                // 直接调用 streamManager 的 startStreamingMessage，它会处理所有初始化
-                if (window.streamManager && typeof window.streamManager.startStreamingMessage === 'function') {
-                    window.streamManager.startStreamingMessage({
-                        id: messageId,
-                        role: 'assistant',
-                        name: context.agentName,
-                        agentId: context.agentId,
-                        avatarUrl: context.avatarUrl,
-                        avatarColor: context.avatarColor,
-                        content: '思考中...',
-                        timestamp: Date.now(),
-                        isThinking: true,
-                        isGroupMessage: context.isGroupMessage || false,
-                        groupId: context.groupId,
-                        topicId: context.topicId,
-                        context: context // Pass the full context
-                    });
-                } else if (window.messageRenderer && typeof window.messageRenderer.startStreamingMessage === 'function') {
-                    // Fallback to messageRenderer if streamManager not available
-                    window.messageRenderer.startStreamingMessage({
-                        id: messageId,
-                        role: 'assistant',
-                        name: context.agentName,
-                        agentId: context.agentId,
-                        avatarUrl: context.avatarUrl,
-                        avatarColor: context.avatarColor,
-                        content: '思考中...',
-                        timestamp: Date.now(),
-                        isThinking: true,
-                        isGroupMessage: context.isGroupMessage || false,
-                        groupId: context.groupId,
-                        topicId: context.topicId,
-                        context: context
-                    });
-                }
-                break;
-
-            case 'start':
-                // START事件时，思考消息应该已经存在了
-                // 我们只需要确保消息已经初始化，如果没有则初始化
-                console.log(`[Renderer onVCPStreamEvent START] Processing start event for ${context.agentName} (msgId: ${messageId})`);
-                
-                // 确保消息被初始化（如果agent_thinking被跳过）
-                if (window.streamManager && typeof window.streamManager.startStreamingMessage === 'function') {
-                    // streamManager 会检查消息是否已存在，避免重复初始化
-                    window.streamManager.startStreamingMessage({
-                        id: messageId,
-                        role: 'assistant',
-                        name: context.agentName,
-                        agentId: context.agentId,
-                        avatarUrl: context.avatarUrl,
-                        avatarColor: context.avatarColor,
-                        content: '',
-                        timestamp: Date.now(),
-                        isThinking: false,
-                        isGroupMessage: context.isGroupMessage || false,
-                        groupId: context.groupId,
-                        topicId: context.topicId,
-                        context: context
-                    });
-                } else if (window.messageRenderer && typeof window.messageRenderer.startStreamingMessage === 'function') {
-                    window.messageRenderer.startStreamingMessage({
-                        id: messageId,
-                        role: 'assistant',
-                        name: context.agentName,
-                        agentId: context.agentId,
-                        avatarUrl: context.avatarUrl,
-                        avatarColor: context.avatarColor,
-                        content: '',
-                        timestamp: Date.now(),
-                        isThinking: false,
-                        isGroupMessage: context.isGroupMessage || false,
-                        groupId: context.groupId,
-                        topicId: context.topicId,
-                        context: context
-                    });
-                }
-                
-                if (isRelevantToCurrentView) {
-                     console.log(`[Renderer onVCPStreamEvent START] UI updated for visible chat ${context.agentName} (msgId: ${messageId})`);
+        },
+        consumeGroupTopicUpdate: async ({ groupId, topicId, newTitle, topics }, lifecycle) => {
+            const selectedItem = currentSelectedItemRef.get();
+            if (selectedItem?.id !== groupId || selectedItem.type !== 'group') return;
+            const config = selectedItem.config || selectedItem;
+            if (config) {
+                const nextConfig = { ...config };
+                const topicIndex = Array.isArray(config.topics)
+                    ? config.topics.findIndex(topic => topic.id === topicId)
+                    : -1;
+                if (topicIndex >= 0) {
+                    nextConfig.topics = config.topics.map((topic, index) => (
+                        index === topicIndex ? { ...topic, name: newTitle } : topic
+                    ));
                 } else {
-                    console.log(`[Renderer onVCPStreamEvent START] History updated for non-visible chat ${context.agentName} (msgId: ${messageId})`);
+                    nextConfig.topics = topics;
                 }
-                break;
-
-            case 'full_response':
-                // This also needs to update history unconditionally and render only if relevant.
-                // `renderFullMessage` should handle this logic.
-                if (isRelevantToCurrentView) {
-                    console.log(`[Renderer onVCPStreamEvent FULL_RESPONSE] Rendering for ${context.agentName} (msgId: ${messageId})`);
-                    window.messageRenderer.renderFullMessage(messageId, fullResponse, context.agentName, context.agentId);
-                } else {
-                    // If not relevant, we need a way to update the history without rendering.
-                    // Let's assume `renderFullMessage` needs a flag or we need a new function.
-                    // For now, let's add a placeholder to history.
-                    console.log(`[Renderer onVCPStreamEvent FULL_RESPONSE] History update for non-visible chat needed for msgId: ${messageId}`);
-                    // This part is tricky. The message might not exist in history yet.
-                    // Let's ensure `renderFullMessage` can handle this.
-                    window.messageRenderer.renderFullMessage(messageId, fullResponse, context.agentName, context.agentId);
-                }
-                break;
-
-            case 'no_ai_response':
-                 console.log(`[onVCPStreamEvent] No AI response needed for messageId: ${messageId}. Message: ${eventData.message}`);
-                break;
-
-            case 'remove_message':
-                if (isRelevantToCurrentView) {
-                    console.log(`[onVCPStreamEvent] Removing message ${messageId} from UI.`);
-                    window.messageRenderer.removeMessageById(messageId, false); // false: don't save history again
-                }
-                break;
-
-            default:
-                console.warn(`[onVCPStreamEvent] Received unhandled event type: '${type}'`, eventData);
-        }
-    });
-
-    // Listener for group topic title updates
-    window.electronAPI.onVCPGroupTopicUpdated(async (eventData) => {
-        const { groupId, topicId, newTitle, topics } = eventData;
-        console.log(`[Renderer] Received topic update for group ${groupId}, topic ${topicId}: "${newTitle}"`);
-        if (currentSelectedItem.id === groupId && currentSelectedItem.type === 'group') {
-            // Update the currentSelectedItem's config if it's the active group
-            const config = currentSelectedItem.config || currentSelectedItem;
-            if (config && config.topics) {
-                const topicIndex = config.topics.findIndex(t => t.id === topicId);
-                if (topicIndex !== -1) {
-                    config.topics[topicIndex].name = newTitle;
-                } else { // Topic might be new or ID changed, replace topics array
-                    config.topics = topics;
-                }
-            } else if (config) {
-                config.topics = topics;
+                currentSelectedItemRef.set(selectedItem.config
+                    ? { ...selectedItem, config: nextConfig }
+                    : { ...selectedItem, ...nextConfig });
             }
-
-
-            // If the topics tab is active, reload the list
-            if (document.getElementById('tabContentTopics').classList.contains('active')) {
-                await window.topicListManager.loadTopicList();
+            const topicsTabEl = document.getElementById('tabContentTopics');
+            const existingRow = topicsTabEl?.querySelector?.(`.topic-item[data-item-type="group"][data-item-id="${groupId}"][data-topic-id="${topicId}"]`);
+            if (existingRow) {
+                if (existingRow.__topicData && typeof existingRow.__topicData === 'object') {
+                    existingRow.__topicData.name = newTitle;
+                }
+                const isInlineEditing = Boolean(existingRow.querySelector('.topic-title-edit-input'));
+                if (!isInlineEditing) {
+                    const titleEl = existingRow.querySelector('.topic-title-display, .topic-name');
+                    if (titleEl) titleEl.textContent = newTitle;
+                    const avatarEl = existingRow.querySelector('img.avatar');
+                    if (avatarEl && selectedItem.name) avatarEl.alt = `${selectedItem.name} - ${newTitle}`;
+                }
+            } else if (topicsTabEl && (topicsTabEl.classList.contains('active') || topicsTabEl.classList.contains('compact-drawer-open'))) {
+                const isDragging = Boolean(topicsTabEl.querySelector('.sortable-drag-topic, .sortable-chosen-topic'));
+                if (!isDragging) {
+                    await window.topicListManager?.loadTopicList?.();
+                    if (!lifecycle.isActive()) return;
+                }
             }
-            // Removed toast notification as per user feedback
-            // if (uiHelperFunctions && uiHelperFunctions.showToastNotification) {
-            //      uiHelperFunctions.showToastNotification(`群组 "${currentSelectedItem.name}" 的话题 "${newTitle}" 已自动总结并更新。`);
-            // }
-            console.log(`群组 "${currentSelectedItem.name}" 的话题 "${newTitle}" 已自动总结并更新 (通知已移除).`);
-        }
+        },
     });
-
+    auxiliaryEventOwner.mount();
+    ownedRendererSubscriptions.add(auxiliaryEventOwner);
 
     // Initialize TopicListManager
     if (window.topicListManager) {
         window.topicListManager.init({
             elements: {
-                topicListContainer: tabContentTopics,
+            topicListContainer: tabContentTopics,
             },
-            electronAPI: window.electronAPI,
+            electronAPI: chatAPI,
+            chatRepository: chatRepository,
             refs: {
-                currentSelectedItemRef: {
-                    get: () => currentSelectedItem
-                },
-                currentTopicIdRef: {
-                    get: () => currentTopicId
-                },
+                currentSelectedItemRef,
+                currentTopicIdRef,
             },
+            topicSelectionReadiness,
+            listenerOwner: topicListDomListenerOwner,
+            uiManager: window.uiManager,
+            itemListManager: window.itemListManager,
             uiHelper: uiHelperFunctions,
             mainRendererFunctions: {
                 updateCurrentItemConfig: (newConfig) => {
-                    if (currentSelectedItem.config) {
-                        currentSelectedItem.config = newConfig;
-                    } else {
-                        Object.assign(currentSelectedItem, newConfig);
-                    }
+                    const selectedItem = currentSelectedItemRef.get();
+                    currentSelectedItemRef.set(selectedItem?.config
+                        ? { ...selectedItem, config: newConfig }
+                        : { ...selectedItem, ...newConfig });
                 },
-                handleTopicDeletion: (remainingTopics) => {
-                    if (window.chatManager) {
-                        return window.chatManager.handleTopicDeletion(remainingTopics);
+                handleTopicDeletion: (remainingTopics, deletionContext) => {
+                    if (chatManager) {
+                        return chatManager.handleTopicDeletion(remainingTopics, deletionContext);
                     } else {
                         console.error('[TopicListManager] chatManager not available for handleTopicDeletion');
                     }
                 },
+                // 侧栏晚于话题列表初始化，删话题时再取
+                onTopicsDeleted: (deletion) => {
+                    mainChatDraftOwner.deleteTopics(deletion);
+                    void workspaceSidePaneController?.discardTabsOfDeletedTopics(deletion)
+                        .catch(error => console.error('[RENDERER] Failed to drop side pane tabs of deleted topics:', error));
+                },
                 selectTopic: (topicId) => {
-                    if (window.chatManager) {
-                        return window.chatManager.selectTopic(topicId);
+                    if (chatManager) {
+                        return chatManager.selectTopic(topicId);
                     } else {
                         console.error('[TopicListManager] chatManager not available for selectTopic');
                     }
@@ -744,34 +994,29 @@ import { setupEventListeners } from './modules/event-listeners.js';
     }
 
     // Initialize ChatManager
-    if (window.chatManager) {
-        window.chatManager.init({
-            electronAPI: window.electronAPI,
+    if (chatManager) {
+        chatManager.init({
+            chatContext,
+            chatRepository,
+            historyMutationAuthority,
+            flowlockManager: window.flowlockManager,
+            chatDomRenderer: mainChatDomRenderer,
+            electronAPI: chatAPI,
             uiHelper: uiHelperFunctions,
             modules: {
-                messageRenderer: window.messageRenderer,
+                messageRenderer,
                 itemListManager: window.itemListManager,
                 topicListManager: window.topicListManager,
                 groupRenderer: window.GroupRenderer,
+                streamManager,
+                interruptHandler,
             },
             refs: {
-                currentSelectedItemRef: {
-                    get: () => currentSelectedItem,
-                    set: (val) => {
-                        currentSelectedItem = val;
-                        window.currentSelectedItem = val;
-                    }
-                },
-                currentTopicIdRef: {
-                    get: () => currentTopicId,
-                    set: (val) => {
-                        currentTopicId = val;
-                        window.currentTopicId = val;
-                    }
-                },
-                currentChatHistoryRef: { get: () => currentChatHistory, set: (val) => currentChatHistory = val },
-                attachedFilesRef: { get: () => attachedFiles, set: (val) => attachedFiles = val },
-                globalSettingsRef: { get: () => globalSettings },
+                currentSelectedItemRef,
+                currentTopicIdRef,
+                currentChatHistoryRef: mainHistoryRef,
+                attachedFilesRef: mainChatAttachmentOwner.ref,
+                globalSettingsRef: mainChatSettingsOwner.ref,
             },
             elements: {
                 chatMessagesDiv: chatMessagesDiv,
@@ -784,10 +1029,59 @@ import { setupEventListeners } from './modules/event-listeners.js';
             },
             mainRendererFunctions: {
                 displaySettingsForItem: () => window.settingsManager.displaySettingsForItem(),
-                updateAttachmentPreview: () => uiHelperFunctions.updateAttachmentPreview(attachedFiles, attachmentPreviewArea),
+                updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
+                updateInactiveDraft: mainChatDraftOwner.updateInactiveDraft,
                 // This is no longer needed as chatManager will call messageRenderer's summarizer
+            },
+            notifySendStateChanged: (...args) => {
+                mainChatSendOwner.update(...args);
+                composerContextPressureController?.refresh?.();
             }
         });
+        messageRenderer.setContextMenuDependencies({
+            compactContext: options => chatManager.compactContext(options),
+            isContextCompacting: () => chatManager.isContextCompacting(),
+        });
+        ownedRendererSubscriptions.add(chatManager);
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionIntent(scope => mainChatDraftOwner.syncScope(scope)) });
+        ownedRendererSubscriptions.add({ dispose: chatManager.onSelectionChange(scope => mainChatDraftOwner.syncScope(scope)) });
+        ownedRendererSubscriptions.add({ dispose: () => window.topicListManager.dispose?.() });
+        window.dispatchEvent(new CustomEvent('vcp-main-chat-commands-configure', { detail: {
+            chatManager,
+            capabilities: {
+                uiHelper: uiHelperFunctions,
+                uiManager: window.uiManager,
+                itemListManager: window.itemListManager,
+                filterManager: window.filterManager,
+                notificationRenderer: window.notificationRenderer,
+                appearanceStudio: window.VCPAppearanceStudio,
+                topTabManager: window.topTabManager,
+                closeGuard: async () => {
+                    const hasRendererActive = Boolean(
+                        chatManager.hasActiveWork?.()
+                        || workspaceSidePaneController?.hasActiveChatWork?.()
+                        || (streamManager.getDiagnostics().activeMessageIds.length > 0)
+                        || Boolean(chatCoreClient?.roundOf(currentChatScope()))
+                    );
+                    const result = await chatAPI.requestMainWindowClose(hasRendererActive ? 'busy' : 'idle');
+                    if (result === 'hidden' || result === 'quitting') return true;
+                    if (result !== 'confirm') throw new Error('主窗口关闭请求未获批准。');
+                    const modal = window.VCPCloseConfirmModal;
+                    if (typeof modal?.promptActiveChatCloseConfirm !== 'function') throw new Error('关闭确认窗尚未就绪。');
+                    const choice = await modal.promptActiveChatCloseConfirm({
+                        allowMinimizeToTray: typeof chatAPI?.minimizeToTray === 'function',
+                    });
+                    if (choice === 'minimize-to-tray') {
+                        chatAPI.minimizeToTray();
+                        return true;
+                    }
+                    if (choice !== 'close') return false;
+                    const confirmed = await chatAPI.requestMainWindowClose('confirmed');
+                    if (confirmed !== 'quitting') throw new Error('主窗口退出请求未获批准。');
+                    return true;
+                },
+            },
+        } }));
     } else {
         console.error('[RENDERER_INIT] chatManager module not found!');
     }
@@ -796,48 +1090,33 @@ import { setupEventListeners } from './modules/event-listeners.js';
     // Initialize Settings Manager
     if (window.settingsManager) {
         window.settingsManager.init({
-            electronAPI: window.electronAPI,
+            electronAPI: chatAPI,
             uiHelper: uiHelperFunctions,
+            messageRenderer,
             refs: {
-                currentSelectedItemRef: {
-                    get: () => currentSelectedItem,
-                    set: (val) => {
-                        currentSelectedItem = val;
-                        window.currentSelectedItem = val;
-                    }
-                },
-                currentTopicIdRef: {
-                    get: () => currentTopicId,
-                    set: (val) => {
-                        currentTopicId = val;
-                        window.currentTopicId = val;
-                    }
-                },
-                currentChatHistoryRef: { get: () => currentChatHistory, set: (val) => currentChatHistory = val },
+                currentSelectedItemRef,
+                currentTopicIdRef,
+                currentChatHistoryRef: mainHistoryRef,
             },
             elements: {
-                agentSettingsContainer: document.getElementById('agentSettingsContainer'),
+                agentSettingsContainer,
                 groupSettingsContainer: document.getElementById('groupSettingsContainer'),
-                selectItemPromptForSettings: document.getElementById('selectAgentPromptForSettings'),
-                itemSettingsContainerTitle: document.getElementById('agentSettingsContainerTitle'),
-                selectedItemNameForSettingsSpan: document.getElementById('selectedAgentNameForSettings'),
-                deleteItemBtn: document.getElementById('deleteAgentBtn'),
-                agentSettingsForm: document.getElementById('agentSettingsForm'),
-                editingAgentIdInput: document.getElementById('editingAgentId'),
-                agentNameInput: document.getElementById('agentNameInput'),
-                agentAvatarInput: document.getElementById('agentAvatarInput'),
-                agentAvatarPreview: document.getElementById('agentAvatarPreview'),
+                selectItemPromptForSettings,
+                itemSettingsContainerTitle,
+                selectedItemNameForSettingsSpan,
+                deleteItemBtn,
+                agentSettingsForm,
+                editingAgentIdInput,
+                agentNameInput,
+                agentAvatarInput,
+                agentAvatarPreview,
                 // agentSystemPromptTextarea removed - now using PromptManager
-                agentModelInput: document.getElementById('agentModel'),
-                agentTemperatureInput: document.getElementById('agentTemperature'),
-                agentContextTokenLimitInput: document.getElementById('agentContextTokenLimit'),
-                agentMaxOutputTokensInput: document.getElementById('agentMaxOutputTokens'),
+                agentModelInput,
+                agentTemperatureInput,
+                agentContextTokenLimitInput,
+                agentMaxOutputTokensInput,
                 // Model selection elements
                 openModelSelectBtn: openModelSelectBtn,
-                modelSelectModal: modelSelectModal,
-                modelList: modelList,
-                modelSearchInput: modelSearchInput,
-                refreshModelsBtn: refreshModelsBtn,
                 topicSummaryModelInput: document.getElementById('topicSummaryModel'),
                 openTopicSummaryModelSelectBtn: document.getElementById('openTopicSummaryModelSelectBtn'),
                 // TTS Elements
@@ -849,42 +1128,71 @@ import { setupEventListeners } from './modules/event-listeners.js';
             mainRendererFunctions: {
                 setCroppedFile: uiHelperFunctions.setCroppedFile,
                 getCroppedFile: uiHelperFunctions.getCroppedFile,
-                updateChatHeader: (text) => { if (currentChatNameH3) currentChatNameH3.textContent = text; },
-                onItemDeleted: async () => {
-                    window.chatManager.displayNoItemSelected();
+                updateChatHeader: (text) => {
+                    if (!currentChatNameH3) return;
+                    if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });
+                    else currentChatNameH3.textContent = text;
+                },
+                onItemDeleted: async (deletedItem) => {
+                    if (deletedItem) mainChatDraftOwner.deleteItem(deletedItem);
+                    chatManager.displayNoItemSelected();
                     await window.itemListManager.loadItems();
                 }
             }
         });
+
+        // Pre-warm PromptManager to avoid first-click delay (Singleton Pattern)
+        if (window.settingsManager.prewarmPromptManager) {
+            window.settingsManager.prewarmPromptManager();
+        }
     } else {
         console.error('[RENDERER_INIT] settingsManager module not found!');
     }
 
+    // 聊天核心的视图订阅、排队行与回复后的附带效果。在恢复上次话题之前调用：
+    // 这样选中话题的那一刻就能订阅，进行中的回复不用等整段历史渲染完。
+    const startChatCore = () => {
+        chatCoreClient = mountMainChatCore({
+            chatInputCard, chatAPI, currentChatScope, currentSelectedItemRef,
+            currentTopicIdRef, uiHelperFunctions, chatManager, chatMessagesDiv,
+            ownedRendererSubscriptions, messageInput, messageRenderer, mainHistoryRef,
+            mainChatSendOwner, streamManager, mainChatDraftOwner, chatRepository,
+            composerContextPressureController,
+        });
+    };
+
     try {
-        await loadAndApplyGlobalSettings();
+        setupChatPresentationQuickSwitcher();
+        try {
+            await loadAndApplyGlobalSettings();
+        } catch (error) {
+            // Do not leave the startup gate closed if settings IPC fails.
+            console.error('[RENDERER_INIT] Failed to load global settings:', error);
+            startupThemeGate.release({ mode: 'system', message: error?.message || '设置加载失败，已使用系统主题' });
+        }
         await window.itemListManager.loadItems(); // Load both agents and groups
+        await mainChatDraftOwner.hydrate();
+        startChatCore();
+        await chatManager.restoreLastOpenState(getGlobalSettings());
 
         // Initialize UI Manager after settings are loaded to ensure correct theme, widths, etc.
         if (window.uiManager) {
+            ownedRendererSubscriptions.add({ dispose: () => window.uiManager.dispose?.() });
             await window.uiManager.init({
-                electronAPI: window.electronAPI,
+                electronAPI: chatAPI,
                 refs: {
-                    globalSettingsRef: { get: () => globalSettings, set: (newSettings) => globalSettings = newSettings },
+                    globalSettingsRef: mainChatSettingsOwner.ref,
                 },
+                listenerOwner: mainChatDomListenerOwner,
+                settingsManager: window.settingsManager,
+                itemListManager: window.itemListManager,
+                uiHelper: uiHelperFunctions,
                 elements: {
-                    leftSidebar: document.querySelector('.sidebar'),
-                    rightNotificationsSidebar: document.getElementById('notificationsSidebar'),
-                    resizerLeft: document.getElementById('resizerLeft'),
-                    resizerRight: document.getElementById('resizerRight'),
-                    minimizeBtn: document.getElementById('minimize-btn'),
-                    maximizeBtn: document.getElementById('maximize-btn'),
-                    restoreBtn: document.getElementById('restore-btn'),
-                    closeBtn: document.getElementById('close-btn'),
-                    settingsBtn: document.getElementById('settings-btn'),
-                    themeToggleBtn: document.getElementById('themeToggleBtn'),
-                    digitalClockElement: document.getElementById('digitalClock'),
-                    dateDisplayElement: document.getElementById('dateDisplay'),
-                    notificationTitleElement: document.getElementById('notificationTitle'),
+                    leftSidebar,
+                    rightNotificationsSidebar,
+                    vcpSidePane,
+                    resizerLeft,
+                    resizerRight,
                     sidebarTabButtons: sidebarTabButtons,
                     sidebarTabContents: sidebarTabContents,
                 }
@@ -893,13 +1201,47 @@ import { setupEventListeners } from './modules/event-listeners.js';
             console.error('[RENDERER_INIT] uiManager module not found!');
         }
 
+        // 右侧工作区侧栏：通知 + 辅助对话
+        // 侧栏起不来只影响侧栏：后面的过滤器、事件绑定（发送按钮等）照常初始化
+        try {
+            workspaceSidePaneController = initWorkspaceSidePane({
+                document,
+                window,
+                elements: {
+                    root: vcpSidePane,
+                    resizerHandle: resizerRight,
+                    tabList: sidePaneTabs,
+                    contentContainer: sidePaneContentContainer,
+                    toggleNotificationsBtn,
+                    notificationsPanel: notificationsSidebar,
+                    toggleChatBtn: toggleSidePaneChatBtn,
+                    closeBtn: closeSidePaneBtn,
+                    addBtn: addSidePaneChatBtn,
+                },
+                chatAPI,
+                chatRepository,
+                chatManager,
+                uiHelper: uiHelperFunctions,
+                createRenderer: createOwnedInternalChatRenderer,
+                createBrowserShareDelivery,
+                settingsRef: mainChatSettingsOwner.ref,
+                selectedItemRef: currentSelectedItemRef,
+                topicIdRef: currentTopicIdRef,
+                historyRef: mainHistoryRef,
+                subscriptions: ownedRendererSubscriptions,
+            });
+        } catch (error) {
+            console.error('[RENDERER_INIT] Failed to initialize the side pane:', error);
+            uiHelperFunctions?.showToastNotification?.(`侧栏初始化失败：${error?.message || '未知错误'}`, 'error');
+        }
+
         // Initialize Filter Manager
         if (window.filterManager) {
             window.filterManager.init({
-                electronAPI: window.electronAPI,
+                electronAPI: chatAPI,
                 uiHelper: uiHelperFunctions,
                 refs: {
-                    globalSettingsRef: { get: () => globalSettings, set: (newSettings) => globalSettings = newSettings },
+                    globalSettingsRef: mainChatSettingsOwner.ref,
                 }
             });
         } else {
@@ -908,65 +1250,108 @@ import { setupEventListeners } from './modules/event-listeners.js';
 
         setupEventListeners({
             chatMessagesDiv, sendMessageBtn, messageInput, attachFileBtn, globalSettingsBtn,
-            globalSettingsForm, userAvatarInput, createNewAgentBtn, createNewGroupBtn,
-            currentItemActionBtn, clearNotificationsBtn, openForumBtn, toggleNotificationsBtn,
-            notificationsSidebar, agentSearchInput, minimizeToTrayBtn, leftSidebar,
+            currentItemActionBtn, toggleNotificationsBtn,
+            notificationsSidebar, agentSearchInput, leftSidebar,
             openTranslatorBtn: document.getElementById('openTranslatorBtn'),
             openNotesBtn: document.getElementById('openNotesBtn'),
             openMusicBtn: document.getElementById('openMusicBtn'),
             openCanvasBtn: document.getElementById('openCanvasBtn'),
-            toggleAssistantBtn,
+            toggleAssistantBtn, toggleSidebarModeBtn,
             voiceChatBtn: document.getElementById('voiceChatBtn'),
             enableContextSanitizerCheckbox: document.getElementById('enableContextSanitizer'),
             contextSanitizerDepthContainer: document.getElementById('contextSanitizerDepthContainer'),
-            seamFixer: document.getElementById('title-bar-seam-fixer'),
             addNetworkPathBtn: document.getElementById('addNetworkPathBtn'),
             refs: {
-                currentSelectedItem: { get: () => currentSelectedItem },
-                currentTopicId: { get: () => currentTopicId },
-                globalSettings: { get: () => globalSettings },
-                attachedFiles: { get: () => attachedFiles, set: (val) => attachedFiles = val },
-                currentChatHistory: { get: () => currentChatHistory, set: (val) => currentChatHistory = val },
+                currentSelectedItem: currentSelectedItemRef,
+                currentTopicId: currentTopicIdRef,
+                globalSettings: mainChatSettingsOwner.ref,
+                attachedFiles: mainChatAttachmentOwner.ref,
+                currentChatHistory: mainHistoryRef,
             },
             uiHelperFunctions,
-            chatManager: window.chatManager,
+            chatManager,
+            messageRenderer,
+            historyMutationAuthority,
             itemListManager: window.itemListManager,
             settingsManager: window.settingsManager,
             uiManager: window.uiManager,
             topicListManager: window.topicListManager,
             getCroppedFile: uiHelperFunctions.getCroppedFile,
             setCroppedFile: uiHelperFunctions.setCroppedFile,
-            updateAttachmentPreview: () => uiHelperFunctions.updateAttachmentPreview(attachedFiles, attachmentPreviewArea),
+            updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
             filterAgentList: uiHelperFunctions.filterAgentList,
-            addNetworkPathInput: uiHelperFunctions.addNetworkPathInput
+            addNetworkPathInput: uiHelperFunctions.addNetworkPathInput,
+            sendButtonAction: mainChatSendOwner.handleAction,
+            notifySendStateChanged: mainChatSendOwner.update,
+            normalizeChatPresentationMode,
+            applyChatPresentationMode,
+            applyChatBubbleLayoutSettings,
+            syncSettingsToUI: mainChatSettingsPresentationOwner.syncSettingsToUI,
+            getAppearance: () => window.VCPAppearance,
+            listenerOwner: mainChatDomListenerOwner
         });
 
+        // A visible DOM shell is not enough to call the desktop interactive:
+        // template-backed modals and settings actions depend on the listeners
+        // registered above.  Expose one explicit readiness point for startup
+        // diagnostics and isolated Electron smoke tests.
+        document.documentElement.dataset.vcpRendererReady = 'true';
+        window.dispatchEvent(new CustomEvent('vcp-renderer-ready'));
+        // 同一时刻通知主进程，作为启动标记里的 renderer-ready（lifecycle:get-main-snapshot.launch）
+        window.electronAPI?.markRendererReady?.();
+
         // Emoticon panel event listener
-        if (attachFileBtn && window.emoticonManager) {
-            attachFileBtn.addEventListener('contextmenu', (e) => {
+        if (attachFileBtn && emoticonTriggerBtn && window.emoticonManager) {
+            const syncEmoticonTriggerButton = () => {
+                emoticonTriggerBtn.disabled = attachFileBtn.disabled;
+            };
+
+            const openEmoticonPanel = (e) => {
                 e.preventDefault();
-                window.emoticonManager.togglePanel(attachFileBtn);
+                if (emoticonTriggerBtn.disabled) return;
+                window.emoticonManager.togglePanel(emoticonTriggerBtn);
+            };
+
+            mainChatDomListenerOwner.add(emoticonTriggerBtn, 'click', openEmoticonPanel);
+            mainChatDomListenerOwner.add(emoticonTriggerBtn, 'contextmenu', openEmoticonPanel);
+
+            const emoticonTriggerObserver = mainChatDomListenerOwner.own(new MutationObserver(syncEmoticonTriggerButton));
+            emoticonTriggerObserver.observe(attachFileBtn, {
+                attributes: true,
+                attributeFilter: ['disabled']
             });
+
+            syncEmoticonTriggerButton();
         }
 
         window.topicListManager.setupTopicSearch(); // Ensure this is called after DOM for topic search input is ready
         if(messageInput) uiHelperFunctions.autoResizeTextarea(messageInput);
 
+        if (quickNewTopicBtn) {
+            mainChatDomListenerOwner.add(quickNewTopicBtn, 'click', () => {
+                if (window.TavernManager?.togglePopover) {
+                    window.TavernManager.togglePopover(quickNewTopicBtn);
+                }
+            });
+        }
+
         // Set default view if no item is selected
-        if (!currentSelectedItem.id) {
-            window.chatManager.displayNoItemSelected();
+        if (!currentSelectedItemRef.get()?.id) {
+            chatManager.displayNoItemSelected();
         }
  
         // Initialize Search Manager
         if (searchManager) {
             searchManager.init({
-                electronAPI: window.electronAPI,
+                electronAPI: chatAPI,
+                chatRepository,
                 uiHelper: uiHelperFunctions,
                 refs: {
-                    currentSelectedItemRef: { get: () => currentSelectedItem },
+                    currentSelectedItemRef,
+                    currentTopicIdRef,
                 },
                 modules: {
-                    chatManager: window.chatManager,
+                    chatManager,
                 }
             });
         } else {
@@ -974,19 +1359,44 @@ import { setupEventListeners } from './modules/event-listeners.js';
         }
 
        // Emoticon URL fixer is now initialized within messageRenderer
+        topicSelectionReadiness.setReady(true);
+
+        const pendingTopicSelection = topicSelectionReadiness.takePending();
+        if (pendingTopicSelection && chatManager) {
+            const pending = pendingTopicSelection;
+            const selectedItem = currentSelectedItemRef.get();
+            const matchesCurrentItem =
+                selectedItem &&
+                selectedItem.id === pending.itemId &&
+                selectedItem.type === pending.itemType;
+
+            if (matchesCurrentItem) {
+                Promise.resolve(chatManager.selectTopic(pending.topicId)).catch((error) => {
+                    console.error('[Renderer] Failed to replay pending topic selection:', error);
+                });
+            }
+        }
     } catch (error) {
+        topicSelectionReadiness.setReady(false);
         console.error('Error during DOMContentLoaded initialization:', error);
-        chatMessagesDiv.innerHTML = `<div class="message-item system">初始化失败: ${error.message}</div>`;
+        startupThemeGate.release({
+            mode: 'system',
+            message: `初始化失败，已使用系统主题：${error?.message || '未知错误'}`,
+        });
+        if (chatMessagesDiv) {
+            chatMessagesDiv.innerHTML = `<div class="message-item system">初始化失败: ${error?.message || '未知错误'}</div>`;
+        }
     }
 
-    console.log('[Renderer DOMContentLoaded END] createNewGroupBtn textContent:', document.getElementById('createNewGroupBtn')?.textContent);
-    
     // --- Agent Settings Reload Listener ---
-    if (window.electronAPI && window.electronAPI.onReloadAgentSettings) {
-        window.electronAPI.onReloadAgentSettings(async ({ agentId }) => {
+    if (chatAPI?.onReloadAgentSettings) {
+        ownedRendererSubscriptions.add(createOwnedPreloadSubscription({
+            subscribe: chatAPI.onReloadAgentSettings,
+            consume: async ({ agentId }, lifecycle) => {
             console.log('[Renderer] Received reload-agent-settings event for agent:', agentId);
             if (window.settingsManager && typeof window.settingsManager.reloadAgentSettings === 'function') {
                 const result = await window.settingsManager.reloadAgentSettings(agentId);
+                if (!lifecycle.isActive()) return;
                 if (result.success && !result.skipped) {
                     console.log('[Renderer] Agent settings reloaded successfully');
                     uiHelperFunctions.showToastNotification('设置已自动更新', 'success');
@@ -994,542 +1404,59 @@ import { setupEventListeners } from './modules/event-listeners.js';
                     console.log('[Renderer] Agent settings reload skipped (not currently editing)');
                 }
             }
-        });
+            },
+        }));
         console.log('[Renderer] Agent settings reload listener initialized');
     }
     
     // --- TTS Audio Playback and Visuals ---
-    setupTtsListeners();
-    // --- File Watcher Listener ---
-    window.electronAPI.onHistoryFileUpdated(({ agentId, topicId, path }) => {
-        if (currentSelectedItem && currentSelectedItem.id === agentId && currentTopicId === topicId) {
-            console.log('[Renderer] Active chat history was modified externally. Syncing...');
-            uiHelperFunctions.showToastNotification("聊天记录已同步。", "info");
-            if (window.chatManager && typeof window.chatManager.syncHistoryFromFile === 'function') {
-                window.chatManager.syncHistoryFromFile(agentId, currentSelectedItem.type, topicId);
-            }
-        }
-    });
+    ttsSurfaceOwner.mount();
+    ownedRendererSubscriptions.add({ dispose: () => ttsSurfaceOwner.dispose() });
+
+    // 订阅在恢复上次话题之前就开始了；那一步失败时在这里补上。
+    if (!chatCoreClient) startChatCore();
+    // 到这里侧栏页签、话题列表等都已接好才公开：外部（验收脚本、插件）把它当作“窗口启动完成”的标志。
+    window.chatCoreClient = chatCoreClient;
 
     // --- Initialize Flowlock Module ---
     if (window.initializeFlowlockIntegration) {
-        window.initializeFlowlockIntegration();
+        window.initializeFlowlockIntegration({
+            chatManager,
+            listenerOwner: mainChatDomListenerOwner,
+        });
         console.log('[Renderer] Flowlock integration initialized.');
     } else {
         console.warn('[Renderer] Flowlock integration function not found.');
     }
 
-    // --- Listen for Flowlock commands from plugins (via main process) ---
-    if (window.electronAPI && window.electronAPI.onFlowlockCommand) {
-        window.electronAPI.onFlowlockCommand(async (commandData) => {
-            console.log('[Renderer] Received flowlock command from plugin:', commandData);
-            
-            if (!window.flowlockManager) {
-                console.error('[Renderer] flowlockManager not available');
-                return;
-            }
-            
-            const { command, agentId, topicId, prompt, promptSource } = commandData;
-            
-            try {
-                switch (command) {
-                    case 'start':
-                        // Start flowlock for the specified agent and topic
-                        if (agentId && topicId) {
-                            await window.flowlockManager.start(agentId, topicId, false);
-                            console.log(`[Renderer] Flowlock started for agent: ${agentId}, topic: ${topicId}`);
-                        } else {
-                            console.error('[Renderer] Missing agentId or topicId for start command');
-                        }
-                        break;
-                        
-                    case 'stop':
-                        // Stop flowlock
-                        await window.flowlockManager.stop();
-                        console.log('[Renderer] Flowlock stopped');
-                        break;
-                        
-                    case 'promptee':
-                        // Set custom prompt and append to input
-                        if (prompt) {
-                            const messageInput = document.getElementById('messageInput');
-                            if (messageInput) {
-                                const currentValue = messageInput.value;
-                                messageInput.value = currentValue + (currentValue ? ' ' : '') + prompt;
-                                console.log(`[Renderer] Prompt appended to input: "${prompt}"`);
-                                // Auto-resize textarea after content change
-                                if (window.uiHelperFunctions && window.uiHelperFunctions.autoResizeTextarea) {
-                                    window.uiHelperFunctions.autoResizeTextarea(messageInput);
-                                }
-                            }
-                        } else {
-                            console.error('[Renderer] Missing prompt for promptee command');
-                        }
-                        break;
-                        
-                    case 'prompter':
-                        // Get content from external source and append to input
-                        if (promptSource) {
-                            // TODO: Implement fetching from external source
-                            // For now, just log the source
-                            console.log(`[Renderer] Prompter source: ${promptSource}`);
-                            // Placeholder: treat promptSource as the actual prompt for now
-                            const messageInput = document.getElementById('messageInput');
-                            if (messageInput) {
-                                const currentValue = messageInput.value;
-                                messageInput.value = currentValue + (currentValue ? ' ' : '') + `[来自: ${promptSource}]`;
-                                console.log(`[Renderer] Prompter content appended from source: ${promptSource}`);
-                                // Auto-resize textarea after content change
-                                if (window.uiHelperFunctions && window.uiHelperFunctions.autoResizeTextarea) {
-                                    window.uiHelperFunctions.autoResizeTextarea(messageInput);
-                                }
-                            }
-                        } else {
-                            console.error('[Renderer] Missing promptSource for prompter command');
-                        }
-                        break;
-                        
-                    case 'clear':
-                        // Clear all content in input box
-                        {
-                            const messageInput = document.getElementById('messageInput');
-                            if (messageInput) {
-                                messageInput.value = '';
-                                console.log('[Renderer] Input box cleared');
-                                // Auto-resize textarea after content change
-                                if (window.uiHelperFunctions && window.uiHelperFunctions.autoResizeTextarea) {
-                                    window.uiHelperFunctions.autoResizeTextarea(messageInput);
-                                }
-                            }
-                        }
-                        break;
-                        
-                    case 'remove':
-                        // Remove specific text from input
-                        {
-                            const { target } = commandData;
-                            if (target) {
-                                const messageInput = document.getElementById('messageInput');
-                                if (messageInput) {
-                                    const currentValue = messageInput.value;
-                                    // Remove all occurrences of target text
-                                    messageInput.value = currentValue.split(target).join('');
-                                    console.log(`[Renderer] Removed "${target}" from input`);
-                                    // Auto-resize textarea after content change
-                                    if (window.uiHelperFunctions && window.uiHelperFunctions.autoResizeTextarea) {
-                                        window.uiHelperFunctions.autoResizeTextarea(messageInput);
-                                    }
-                                }
-                            } else {
-                                console.error('[Renderer] Missing target for remove command');
-                            }
-                        }
-                        break;
-                        
-                    case 'edit':
-                        // Edit (diff) specific text in input - find oldText and replace with newText
-                        {
-                            const { oldText, newText } = commandData;
-                            if (oldText && newText !== undefined) {
-                                const messageInput = document.getElementById('messageInput');
-                                if (messageInput) {
-                                    const currentValue = messageInput.value;
-                                    // Replace first occurrence only (diff-style)
-                                    const index = currentValue.indexOf(oldText);
-                                    if (index !== -1) {
-                                        messageInput.value = currentValue.substring(0, index) + newText + currentValue.substring(index + oldText.length);
-                                        console.log(`[Renderer] Edited text: "${oldText}" → "${newText}"`);
-                                        // Auto-resize textarea after content change
-                                        if (window.uiHelperFunctions && window.uiHelperFunctions.autoResizeTextarea) {
-                                            window.uiHelperFunctions.autoResizeTextarea(messageInput);
-                                        }
-                                    } else {
-                                        console.warn(`[Renderer] oldText "${oldText}" not found in input`);
-                                    }
-                                }
-                            } else {
-                                console.error('[Renderer] Missing oldText or newText for edit command');
-                            }
-                        }
-                        break;
-                        
-                    case 'get':
-                        // Get current input box content and return it
-                        {
-                            const messageInput = document.getElementById('messageInput');
-                            if (messageInput) {
-                                const content = messageInput.value;
-                                console.log(`[Renderer] Retrieved input box content: "${content}"`);
-                                // Send the content back to main process
-                                if (window.electronAPI && window.electronAPI.sendFlowlockResponse) {
-                                    window.electronAPI.sendFlowlockResponse({
-                                        command: 'get',
-                                        success: true,
-                                        content: content
-                                    });
-                                }
-                            } else {
-                                console.error('[Renderer] Message input element not found');
-                                if (window.electronAPI && window.electronAPI.sendFlowlockResponse) {
-                                    window.electronAPI.sendFlowlockResponse({
-                                        command: 'get',
-                                        success: false,
-                                        error: 'Message input element not found'
-                                    });
-                                }
-                            }
-                        }
-                        break;
-                        
-                    case 'status':
-                        // Get current flowlock status and return it
-                        {
-                            if (window.flowlockManager) {
-                                const state = window.flowlockManager.getState();
-                                console.log(`[Renderer] Retrieved flowlock status:`, state);
-                                // Send the status back to main process
-                                if (window.electronAPI && window.electronAPI.sendFlowlockResponse) {
-                                    window.electronAPI.sendFlowlockResponse({
-                                        command: 'status',
-                                        success: true,
-                                        status: {
-                                            isActive: state.isActive,
-                                            isProcessing: state.isProcessing,
-                                            agentId: state.agentId,
-                                            topicId: state.topicId
-                                        }
-                                    });
-                                }
-                            } else {
-                                console.error('[Renderer] flowlockManager not available');
-                                if (window.electronAPI && window.electronAPI.sendFlowlockResponse) {
-                                    window.electronAPI.sendFlowlockResponse({
-                                        command: 'status',
-                                        success: false,
-                                        error: 'flowlockManager not available'
-                                    });
-                                }
-                            }
-                        }
-                        break;
-                        
-                    default:
-                        console.error(`[Renderer] Unknown flowlock command: ${command}`);
-                }
-            } catch (error) {
-                console.error('[Renderer] Error executing flowlock command:', error);
-            }
-        });
-        console.log('[Renderer] Flowlock command listener initialized');
-    }
+    // 插件对输入框的远程指令由 MainChatFlowlockOwner 处理；心流锁的启停在主进程。
+
+
+    const flowlockOwner = createMainChatFlowlockOwner({
+        subscriptions: { command: chatAPI?.onFlowlockCommand, request: chatAPI?.onFlowlockRequest },
+        messageInput,
+        uiHelperFunctions: window.uiHelperFunctions,
+        sendResponse: (commandData, responseData) => {
+            if (!commandData?.requestId || !chatAPI?.sendFlowlockRpcResponse) return;
+            chatAPI.sendFlowlockRpcResponse({ requestId: commandData.requestId, ok: responseData?.success !== false, data: responseData?.success === false ? undefined : responseData, error: responseData?.success === false ? responseData.error : undefined });
+        },
+    });
+    flowlockOwner.mount();
+    ownedRendererSubscriptions.add(flowlockOwner);
 
 });
 
-function setupTtsListeners() {
-    // This function is now called from ensureAudioContext, not on body events
-    const initAudioContext = () => {
-        if (!audioContext) {
-            try {
-                audioContext = new (window.AudioContext || window.webkitAudioContext)();
-                console.log("[TTS Renderer] AudioContext initialized successfully.");
-                return true;
-            } catch (e) {
-                console.error("[TTS Renderer] Failed to initialize AudioContext:", e);
-                uiHelperFunctions.showToastNotification("无法初始化音频播放器。", "error");
-                return false;
-            }
-        }
-        return true;
-    };
-
-    // Expose a function to be called on demand
-    window.ensureAudioContext = initAudioContext;
-
-    // 新的TTS播放逻辑：使用sessionId来处理异步时序问题
-    window.electronAPI.onPlayTtsAudio(async ({ audioData, msgId, sessionId }) => {
-        // 如果收到的sessionId小于当前的，说明是过时的事件，直接忽略
-        if (sessionId < currentTtsSessionId) {
-            console.log(`[TTS Renderer] Discarding stale audio data from old session ${sessionId}. Current session is ${currentTtsSessionId}.`);
-            return;
-        }
-
-        // 如果sessionId大于当前的，说明是一个全新的播放请求
-        if (sessionId > currentTtsSessionId) {
-            console.log(`[TTS Renderer] New TTS session ${sessionId} started. Clearing old queue.`);
-            currentTtsSessionId = sessionId;
-            // 清空队列，扔掉所有可能属于更旧会话的音频块
-            ttsAudioQueue = [];
-        }
-        
-        // 只有当sessionId匹配时，才将音频加入队列
-        console.log(`[TTS Renderer] Received audio data for msgId ${msgId} (session ${sessionId}). Pushing to queue.`);
-        if (!audioContext) {
-            console.warn("[TTS Renderer] AudioContext not initialized. Buffering audio but cannot play yet.");
-        }
-        ttsAudioQueue.push({ audioData, msgId });
-        processTtsQueue(); // 尝试处理队列
-    });
-
-    async function processTtsQueue() {
-        if (isTtsPlaying || ttsAudioQueue.length === 0) {
-            // 如果队列为空且没有在播放，确保关闭所有动画
-            if (!isTtsPlaying && currentPlayingMsgId) {
-                uiHelperFunctions.updateSpeakingIndicator(currentPlayingMsgId, false);
-                currentPlayingMsgId = null;
-            }
-            return;
-        }
-
-        if (!audioContext) {
-            console.warn("[TTS Renderer] AudioContext not ready. Waiting to process TTS queue.");
-            return;
-        }
-
-        isTtsPlaying = true;
-        const { audioData, msgId } = ttsAudioQueue.shift();
-
-        // 更新UI动画
-        if (currentPlayingMsgId !== msgId) {
-            // 关闭上一个正在播放的动画（如果有）
-            if (currentPlayingMsgId) {
-                uiHelperFunctions.updateSpeakingIndicator(currentPlayingMsgId, false);
-            }
-            // 开启当前新的动画
-            currentPlayingMsgId = msgId;
-            uiHelperFunctions.updateSpeakingIndicator(currentPlayingMsgId, true);
-        }
-
-        try {
-            const audioBuffer = await audioContext.decodeAudioData(
-                Uint8Array.from(atob(audioData), c => c.charCodeAt(0)).buffer
-            );
-
-            // 关键修复：在异步解码后，再次检查停止标志，防止竞态条件
-            if (!isTtsPlaying) {
-                console.log("[TTS Renderer] Stop command received during audio decoding. Aborting playback.");
-                // onStopTtsAudio已经处理了状态重置，这里只需中止即可
-                return;
-            }
-            
-            currentAudioSource = audioContext.createBufferSource();
-            currentAudioSource.buffer = audioBuffer;
-            currentAudioSource.connect(audioContext.destination);
-            
-            currentAudioSource.onended = () => {
-                console.log(`[TTS Renderer] Playback finished for a chunk of msgId ${msgId}.`);
-                isTtsPlaying = false;
-                currentAudioSource = null;
-                processTtsQueue(); // 播放下一个
-            };
-
-            currentAudioSource.start(0);
-            console.log(`[TTS Renderer] Starting playback for a chunk of msgId ${msgId}.`);
-
-        } catch (error) {
-            console.error("[TTS Renderer] Error decoding or playing TTS audio from queue:", error);
-            uiHelperFunctions.showToastNotification(`播放音频失败: ${error.message}`, "error");
-            isTtsPlaying = false;
-            processTtsQueue(); // 即使失败也尝试处理下一个
-        }
-    }
-
-    window.electronAPI.onStopTtsAudio(() => {
-        console.error("!!!!!!!!!! [TTS RENDERER] STOP EVENT RECEIVED !!!!!!!!!!");
-        
-        // 关键：增加会话ID，使所有后续到达的、属于旧会话的play-tts-audio事件全部失效
-        currentTtsSessionId++;
-        console.log(`[TTS Renderer] Stop event incremented session ID to ${currentTtsSessionId}.`);
-
-        console.log("Clearing TTS queue, stopping current audio source, and resetting state.");
-        
-        ttsAudioQueue = []; // 1. 清空前端队列
-        
-        if (currentAudioSource) {
-            console.log("Found active audio source. Stopping it now.");
-            currentAudioSource.onended = null; // 2. 阻止onended回调
-            currentAudioSource.stop();        // 3. 停止当前音频
-            currentAudioSource = null;
-        } else {
-            console.warn("Stop event received, but no active audio source was found.");
-        }
-        
-        isTtsPlaying = false; // 4. 重置播放状态标志
-
-        // 5. 确保关闭当前的播放动画
-        if (currentPlayingMsgId) {
-            console.log(`Closing speaking indicator for message ID: ${currentPlayingMsgId}`);
-            uiHelperFunctions.updateSpeakingIndicator(currentPlayingMsgId, false);
-            currentPlayingMsgId = null;
-        }
-    });
-
-    // 移除旧的 onSovitsStatusChanged 监听器，因为它不再准确
-    // window.electronAPI.onSovitsStatusChanged(...)
-
-    // This function has been moved to modules/ui-helpers.js
-}
-
-// This function has been moved to modules/ui-helpers.js
+function loadAndApplyGlobalSettings() { return mainChatSettingsPresentationOwner.loadAndApply(); }
 
 
-async function loadAndApplyGlobalSettings() {
-    const settings = await window.electronAPI.loadSettings();
-    if (settings && !settings.error) {
-        globalSettings = { ...globalSettings, ...settings }; // Merge with defaults
-        
-        // 🟢 优化：仅更新始终存在的 UI 元素
-        if (globalSettings.sidebarWidth && leftSidebar) {
-            leftSidebar.style.width = `${globalSettings.sidebarWidth}px`;
-        }
-        if (globalSettings.notificationsSidebarWidth && rightNotificationsSidebar) {
-            if (rightNotificationsSidebar.classList.contains('active')) {
-                rightNotificationsSidebar.style.width = `${globalSettings.notificationsSidebarWidth}px`;
-            }
-        }
+function applyInitialThemeClass(mode) { mainChatThemeOwner.applyInitialTheme(mode); }
 
-        if (globalSettings.vcpLogUrl && globalSettings.vcpLogKey) {
-            if (window.notificationRenderer) window.notificationRenderer.updateVCPLogStatus({ status: 'connecting', message: '连接中...' }, vcpLogConnectionStatusDiv);
-            window.electronAPI.connectVCPLog(globalSettings.vcpLogUrl, globalSettings.vcpLogKey);
-        } else {
-            if (window.notificationRenderer) window.notificationRenderer.updateVCPLogStatus({ status: 'error', message: 'VCPLog未配置' }, vcpLogConnectionStatusDiv);
-        }
 
-        // Set the initial state of the new toggle button in the main UI
-        if (toggleAssistantBtn) {
-            toggleAssistantBtn.classList.toggle('active', !!globalSettings.assistantEnabled);
-        }
-        window.electronAPI.toggleSelectionListener(!!globalSettings.assistantEnabled);
+function normalizeChatPresentationMode(mode) { return mainChatSettingsPresentationOwner.normalizePresentation(mode); }
+function applyChatPresentationMode(mode, options = {}) { return mainChatSettingsPresentationOwner.applyPresentation(mode, options); }
+function setupChatPresentationQuickSwitcher() { return mainChatSettingsPresentationOwner.setupPresentationQuickSwitcher(); }
+function applyChatBubbleLayoutSettings(settings = getGlobalSettings()) { return mainChatSettingsPresentationOwner.applyLayoutSettings(settings); }
 
-        // Load filter mode setting
-        let filterEnabled = globalSettings.filterEnabled ?? globalSettings.doNotDisturbLogMode ?? (localStorage.getItem('doNotDisturbLogMode') === 'true');
-        globalSettings.filterEnabled = filterEnabled;
-        doNotDisturbBtn.classList.toggle('active', !!filterEnabled);
-
-        // 🟢 核心逻辑：监听模态框就绪事件，届时再同步模态框内部 UI
-        document.addEventListener('modal-ready', (e) => {
-            const { modalId } = e.detail;
-            if (modalId === 'globalSettingsModal') {
-                syncGlobalSettingsToUI();
-            }
-        });
-
-        if (window.messageRenderer) {
-            window.messageRenderer.setUserAvatar(globalSettings.userAvatarUrl);
-            window.messageRenderer.setUserAvatarColor(globalSettings.userAvatarCalculatedColor);
-        }
-    } else {
-        console.warn('加载全局设置失败或无设置:', settings?.error);
-        if (window.notificationRenderer) window.notificationRenderer.updateVCPLogStatus({ status: 'error', message: 'VCPLog未配置' }, vcpLogConnectionStatusDiv);
-    }
-}
-
-/**
- * 🟢 将全局设置同步到 UI 元素（仅在模态框实例化后调用）
- */
-async function syncGlobalSettingsToUI() {
-    const safeSet = (id, value, prop = 'value') => {
-        const el = document.getElementById(id);
-        if (el) el[prop] = value;
-    };
-    const safeCheck = (id, checked) => {
-        const el = document.getElementById(id);
-        if (el) el.checked = !!checked;
-    };
-
-    safeSet('userName', globalSettings.userName || '用户');
-    
-    const borderColor = globalSettings.userAvatarBorderColor || '#3d5a80';
-    safeSet('userAvatarBorderColor', borderColor);
-    safeSet('userAvatarBorderColorText', borderColor);
-    
-    const nameColor = globalSettings.userNameTextColor || '#ffffff';
-    safeSet('userNameTextColor', nameColor);
-    safeSet('userNameTextColorText', nameColor);
-    
-    safeCheck('userUseThemeColorsInChat', globalSettings.userUseThemeColorsInChat);
-    
-    const completedUrl = window.settingsManager.completeVcpUrl(globalSettings.vcpServerUrl || '');
-    safeSet('vcpServerUrl', completedUrl);
-    safeSet('vcpApiKey', globalSettings.vcpApiKey || '');
-    safeSet('vcpLogUrl', globalSettings.vcpLogUrl || '');
-    safeSet('vcpLogKey', globalSettings.vcpLogKey || '');
-    safeSet('topicSummaryModel', globalSettings.topicSummaryModel || '');
-    safeSet('continueWritingPrompt', globalSettings.continueWritingPrompt || '请继续');
-    safeSet('flowlockContinueDelay', globalSettings.flowlockContinueDelay ?? 5);
-    
-    // Network Notes Paths
-    const networkNotesPathsContainer = document.getElementById('networkNotesPathsContainer');
-    if (networkNotesPathsContainer) {
-        networkNotesPathsContainer.innerHTML = '';
-        const paths = Array.isArray(globalSettings.networkNotesPaths) ? globalSettings.networkNotesPaths : (globalSettings.networkNotesPath ? [globalSettings.networkNotesPath] : []);
-        if (paths.length === 0) {
-            uiHelperFunctions.addNetworkPathInput('');
-        } else {
-            paths.forEach(path => uiHelperFunctions.addNetworkPathInput(path));
-        }
-    }
-
-    safeCheck('enableAgentBubbleTheme', globalSettings.enableAgentBubbleTheme !== false);
-    safeCheck('enableSmoothStreaming', globalSettings.enableSmoothStreaming === true);
-    safeSet('minChunkBufferSize', globalSettings.minChunkBufferSize ?? 16);
-    safeSet('smoothStreamIntervalMs', globalSettings.smoothStreamIntervalMs ?? 100);
-
-    // User Avatar Preview
-    const userAvatarPreview = document.getElementById('userAvatarPreview');
-    const userAvatarWrapper = userAvatarPreview?.closest('.agent-avatar-wrapper');
-    if (userAvatarPreview) {
-        if (globalSettings.userAvatarUrl) {
-            userAvatarPreview.src = globalSettings.userAvatarUrl;
-            userAvatarPreview.style.display = 'block';
-            userAvatarWrapper?.classList.remove('no-avatar');
-        } else {
-            userAvatarPreview.src = '#';
-            userAvatarPreview.style.display = 'none';
-            userAvatarWrapper?.classList.add('no-avatar');
-        }
-    }
-
-    // Assistant Select
-    const assistantAgentSelect = document.getElementById('assistantAgent');
-    if (assistantAgentSelect) {
-        await window.settingsManager.populateAssistantAgentSelect();
-        assistantAgentSelect.value = globalSettings.assistantAgent || '';
-    }
-
-    safeCheck('enableDistributedServer', globalSettings.enableDistributedServer === true);
-    safeCheck('agentMusicControl', globalSettings.agentMusicControl === true);
-    safeCheck('enableVcpToolInjection', globalSettings.enableVcpToolInjection === true);
-    safeCheck('enableThoughtChainInjection', globalSettings.enableThoughtChainInjection === true);
-    safeCheck('enableContextSanitizer', globalSettings.enableContextSanitizer === true);
-    safeSet('contextSanitizerDepth', globalSettings.contextSanitizerDepth ?? 2);
-    
-    const contextSanitizerDepthContainer = document.getElementById('contextSanitizerDepthContainer');
-    if (contextSanitizerDepthContainer) {
-        contextSanitizerDepthContainer.style.display = globalSettings.enableContextSanitizer === true ? 'block' : 'none';
-    }
-
-    safeCheck('enableAiMessageButtons', globalSettings.enableAiMessageButtons !== false);
-    safeCheck('enableMiddleClickQuickAction', globalSettings.enableMiddleClickQuickAction === true);
-    safeSet('middleClickQuickAction', globalSettings.middleClickQuickAction || '');
-    safeCheck('enableMiddleClickAdvanced', globalSettings.enableMiddleClickAdvanced === true);
-    safeSet('middleClickAdvancedDelay', Math.max(1000, globalSettings.middleClickAdvancedDelay ?? 1000));
-    safeCheck('enableRegenerateConfirmation', globalSettings.enableRegenerateConfirmation !== false);
-
-    // Visibility toggles
-    const middleClickContainer = document.getElementById('middleClickQuickActionContainer');
-    if (middleClickContainer) middleClickContainer.style.display = globalSettings.enableMiddleClickQuickAction ? 'block' : 'none';
-    const middleClickAdvancedContainer = document.getElementById('middleClickAdvancedContainer');
-    if (middleClickAdvancedContainer) middleClickAdvancedContainer.style.display = globalSettings.enableMiddleClickQuickAction ? 'block' : 'none';
-    const middleClickAdvancedSettings = document.getElementById('middleClickAdvancedSettings');
-    if (middleClickAdvancedSettings) middleClickAdvancedSettings.style.display = globalSettings.enableMiddleClickAdvanced ? 'block' : 'none';
-}
-
-// --- Chat Functionality ---
-// --- UI Event Listeners & Helpers ---
-// These functions have been moved to modules/ui-helpers.js
-
-// This function has been moved to modules/ui-helpers.js
- 
 let markedInstance;
 if (window.marked && typeof window.marked.Marked === 'function') { // Ensure Marked is a constructor
     try {
@@ -1540,14 +1467,7 @@ if (window.marked && typeof window.marked.Marked === 'function') { // Ensure Mar
             pedantic: false,        // 不使用严格的 Markdown 规则
             sanitize: false,        // 不清理 HTML（允许内嵌 HTML）
             smartLists: true,       // 使用更智能的列表行为
-            smartypants: false,     // 不使用智能标点符号
-            highlight: function(code, lang) {
-                if (window.hljs) {
-                    const language = window.hljs.getLanguage(lang) ? lang : 'plaintext';
-                    return window.hljs.highlight(code, { language }).value;
-                }
-                return code; // Fallback for safety
-            }
+            smartypants: false      // 不使用智能标点符号
         });
         // Optional: Add custom processing like quote spans if needed
     } catch (err) {
@@ -1558,176 +1478,3 @@ if (window.marked && typeof window.marked.Marked === 'function') { // Ensure Mar
     console.warn("Marked library not found or not in expected format, Markdown rendering will be basic.");
     markedInstance = { parse: (text) => `<p>${String(text || '').replace(/\n/g, '<br>')}</p>` };
 }
- 
-window.addEventListener('contextmenu', (e) => {
-    // Allow context menu for text input fields
-    if (e.target.closest('textarea, input[type="text"], .message-item .md-content')) { // Also allow on rendered message content
-        // Standard context menu will appear
-    } else {
-        // e.preventDefault(); // Optionally prevent context menu elsewhere
-    }
-}, false);
- 
-// Helper to get a centrally stored cropped file (agent, group, or user)
-// These functions are now part of modules/ui-helpers.js and are accessed via uiHelperFunctions
-
-// --- Forward Message Functionality ---
-let messageToForward = null;
-let selectedForwardTarget = null;
-
-async function showForwardModal(message) {
-    messageToForward = message;
-    selectedForwardTarget = null; // Reset selection
-    
-    // 🟢 修复：先调用 openModal 确保从模板实例化 DOM 元素
-    uiHelperFunctions.openModal('forwardMessageModal');
-
-    const modal = document.getElementById('forwardMessageModal');
-    const targetList = document.getElementById('forwardTargetList');
-    const searchInput = document.getElementById('forwardTargetSearch');
-    const commentInput = document.getElementById('forwardAdditionalComment');
-    const confirmBtn = document.getElementById('confirmForwardBtn');
-
-    if (!targetList || !searchInput || !commentInput || !confirmBtn) {
-        console.error("[Forward Modal] Elements not found even after modal open!");
-        return;
-    }
-
-    targetList.innerHTML = '<li>Loading...</li>';
-    commentInput.value = '';
-    searchInput.value = '';
-    confirmBtn.disabled = true;
-
-    const result = await window.electronAPI.getAllItems();
-    if (result.success) {
-        renderForwardTargetList(result.items);
-    } else {
-        targetList.innerHTML = '<li>Failed to load targets.</li>';
-    }
-
-    searchInput.oninput = () => {
-        const searchTerm = searchInput.value.toLowerCase();
-        const items = targetList.querySelectorAll('.agent-item');
-        items.forEach(item => {
-            const name = item.dataset.name.toLowerCase();
-            if (name.includes(searchTerm)) {
-                item.style.display = '';
-            } else {
-                item.style.display = 'none';
-            }
-        });
-    };
-
-    confirmBtn.onclick = handleConfirmForward;
-}
-
-function renderForwardTargetList(items) {
-    const targetList = document.getElementById('forwardTargetList');
-    const confirmBtn = document.getElementById('confirmForwardBtn');
-    targetList.innerHTML = '';
-
-    items.forEach(item => {
-        const li = document.createElement('li');
-        li.className = 'agent-item';
-        li.dataset.id = item.id;
-        li.dataset.type = item.type;
-        li.dataset.name = item.name;
-
-        const avatar = document.createElement('img');
-        avatar.className = 'avatar';
-        avatar.src = item.avatarUrl || (item.type === 'group' ? 'assets/default_group_avatar.png' : 'assets/default_user_avatar.png');
-        
-        const nameSpan = document.createElement('span');
-        nameSpan.className = 'agent-name';
-        nameSpan.textContent = `${item.name} (${item.type === 'group' ? '群组' : 'Agent'})`;
-
-        li.appendChild(avatar);
-        li.appendChild(nameSpan);
-
-        li.onclick = () => {
-            const currentSelected = targetList.querySelector('.selected');
-            if (currentSelected) {
-                currentSelected.classList.remove('selected');
-            }
-            li.classList.add('selected');
-            selectedForwardTarget = { id: item.id, type: item.type, name: item.name };
-            confirmBtn.disabled = false;
-        };
-        targetList.appendChild(li);
-    });
-}
-
-async function handleConfirmForward() {
-    if (!messageToForward || !selectedForwardTarget) {
-        uiHelperFunctions.showToastNotification('错误：未选择消息或转发目标。', 'error');
-        return;
-    }
-
-    const additionalComment = document.getElementById('forwardAdditionalComment').value.trim();
-    
-    // We need to get the original message from history to ensure we have all data
-    const originalMessageResult = await window.electronAPI.getOriginalMessageContent(
-        currentSelectedItem.id,
-        currentSelectedItem.type,
-        currentTopicId,
-        messageToForward.id
-    );
-
-    if (!originalMessageResult.success) {
-        uiHelperFunctions.showToastNotification(`无法获取原始消息内容: ${originalMessageResult.error}`, 'error');
-        return;
-    }
-    
-    const originalMessage = { ...messageToForward, content: originalMessageResult.content };
-
-    let forwardedContent = '';
-    const senderName = originalMessage.name || (originalMessage.role === 'user' ? '用户' : '助手');
-    forwardedContent += `> 转发自 **${senderName}** 的消息:\n\n`;
-    
-    let originalText = '';
-    if (typeof originalMessage.content === 'string') {
-        originalText = originalMessage.content;
-    } else if (originalMessage.content && typeof originalMessage.content.text === 'string') {
-        originalText = originalMessage.content.text;
-    }
-    
-    forwardedContent += originalText;
-
-    if (additionalComment) {
-        forwardedContent += `\n\n---\n${additionalComment}`;
-    }
-
-    const attachments = originalMessage.attachments || [];
-
-    // This is a simplified send. We might need a more robust solution
-    // that re-uses the logic from chatManager.handleSendMessage
-    // For now, let's create a new function in chatManager for this.
-    if (window.chatManager && typeof window.chatManager.handleForwardMessage === 'function') {
-        window.chatManager.handleForwardMessage(selectedForwardTarget, forwardedContent, attachments);
-        uiHelperFunctions.showToastNotification(`消息已转发给 ${selectedForwardTarget.name}`, 'success');
-    } else {
-        uiHelperFunctions.showToastNotification('转发功能尚未完全实现。', 'error');
-        console.error('chatManager.handleForwardMessage is not defined');
-    }
-
-    uiHelperFunctions.closeModal('forwardMessageModal');
-    messageToForward = null;
-    selectedForwardTarget = null;
-}
-// Expose these functions globally for ui-helpers.js
-// Expose the new helper functions on the window object for modules that need them
-// These are no longer needed as uiHelperFunctions handles them directly
-window.ensureAudioContext = () => { /* Placeholder, will be defined in setupTtsListeners */ };
-window.showForwardModal = showForwardModal;
-
-// Make globalSettings accessible for notification renderer
-window.globalSettings = globalSettings;
-
-// Make filter functions globally accessible for notification renderer
-window.checkMessageFilter = (messageTitle) => {
-    if (window.filterManager) {
-        return window.filterManager.checkMessageFilter(messageTitle);
-    }
-    // Fallback if the manager is not available
-    return null;
-};

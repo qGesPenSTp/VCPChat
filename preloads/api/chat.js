@@ -1,0 +1,76 @@
+'use strict';
+
+// 单聊：话题、聊天记录、聊天核心的命令与视图、附件（粘贴/拖拽/选择）、聊天记录文件监听。
+// 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown）、modules/ipc/musicHandlers.js（add-file-to-input）
+const { invoke, on, send } = require('../core/define');
+
+module.exports = {
+    handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/topicLibraryHandlers.js', 'main.js'],
+    roles: ['chat'],
+    api: {
+        // 话题
+        openTopicLibrary: send('open-topic-library', 'scope', 'sortPreferences'),
+        openScholar: send('open-scholar'),
+        updateTopicLibrarySort: send('topic-library:sort-source-changed', 'sortPreferences'),
+        getTopicActivityTimes: invoke('get-topic-activity-times', 'itemId', 'topicIds'),
+        onTopicActivityChanged: on('topic-activity-changed'),
+        onAgentTopicsChanged: on('agent-topics-changed'),
+        onTopicLibraryOwnerChanged: on('topic-library:owner-changed'),
+        getTopicLibraryClassificationActivity: invoke('topic-library:classification-activity'),
+        assignTopicLibraryCategory: invoke('topic-library:main-assign-category', 'request'),
+        getAgentTopics: invoke('get-agent-topics', 'agentId'),
+        updateAgentTopicGuests: invoke('agent-topic:update-guests', 'hostAgentId', 'topicId', 'allowedGuests'),
+        createNewTopicForAgent: invoke('create-new-topic-for-agent', 'agentId', 'topicName', 'isBranch'),
+        saveAgentTopicTitle: invoke('save-agent-topic-title', 'agentId', 'topicId', 'newTitle', 'options'),
+        regenerateAgentTopicTitle: invoke('regenerate-agent-topic-title', 'agentId', 'topicId'),
+        saveAgentTopicMarker: invoke('save-agent-topic-marker', 'agentId', 'topicId', 'marker'),
+        getTopicMarkerSettings: invoke('get-topic-marker-settings'),
+        saveTopicMarkerSettings: invoke('save-topic-marker-settings', 'settings'),
+        onTopicMarkerSettingsUpdated: on('topic-marker-settings-updated'),
+        deleteTopic: invoke('delete-topic', 'agentId', 'topicId'),
+        setTopicUnread: invoke('set-topic-unread', 'agentId', 'topicId', 'unread'),
+        clearAgentAutoUnread: invoke('clear-agent-auto-unread', 'agentId'),
+        getUnreadTopicCounts: invoke('get-unread-topic-counts'),
+        saveTopicOrder: invoke('save-topic-order', 'agentId', 'orderedTopicIds'),
+        searchTopicsByContent: invoke('search-topics-by-content', 'itemId', 'itemType', 'searchTerm'),
+        exportTopicAsMarkdown: invoke('export-topic-as-markdown', 'exportData'),
+
+        // 聊天记录
+        getChatHistory: invoke('get-chat-history', 'agentId', 'topicId'),
+        getTopicOutline: invoke('get-topic-outline', 'ownerId', 'topicId', 'mode'),
+        getTurnMarks: invoke('get-turn-marks', 'scope'),
+        onTurnMarksChanged: on('turn-marks-changed'),
+        setTurnMark: invoke('set-turn-mark', 'scope', 'messageId', 'color'),
+        saveChatHistory: invoke('save-chat-history', 'agentId', 'topicId', 'history', 'options'),
+        getOriginalMessageContent: invoke('get-original-message-content', 'itemId', 'itemType', 'topicId', 'messageId'),
+        // 聊天核心：意图交给 Rust，正文由窗口直接订阅视图
+        chatCoreCommand: invoke('chat-core:command', 'name', 'body'),
+        chatCoreView: invoke('chat-core:view'),
+        chatCoreWaiting: invoke('chat-core:waiting'),
+        chatCoreCompacted: invoke('chat-core:compacted', 'topic', 'id'),
+        chatCorePrepareFailed: invoke('chat-core:prepare-failed', 'topic', 'id', 'error'),
+        onChatCorePrepare: on('chat-core:prepare'),
+        onChatCoreFinished: on('chat-core:finished'),
+        chatCoreViewing: send('chat-core:viewing', 'topic'),
+        // 核心进程的现状：{ status: starting|ready|restarting|blocked|stopped, code, message, attempt, retryAt }
+        getChatCoreState: invoke('chat-core:state'),
+        retryChatCore: invoke('chat-core:retry'),
+        onChatCoreState: on('chat-core:state'),
+
+        // 中止窗口自己直接发给 VCP 的请求（上下文压缩）；聊天回复的停止走 chatCoreCommand('stop')
+        interruptVcpRequest: invoke('interrupt-vcp-request', 'data'),
+
+        // 附件与按话题草稿
+        handleFilePaste: invoke('handle-file-paste', 'agentId', 'topicId', 'fileData'),
+        handleTextPasteAsFile: invoke('handle-text-paste-as-file', 'agentId', 'topicId', 'textContent'),
+        handleFileDrop: invoke('handle-file-drop', 'agentId', 'topicId', 'droppedFilesData').roles('chat', 'desktop'),
+        selectFilesToSend: invoke('select-files-to-send', (agentId, topicId, options) => (
+            options === undefined ? [agentId, topicId] : [agentId, topicId, options]
+        )),
+        resolveSourceLinks: invoke('resolve-source-links', (agentId, topicId, paths, options = {}) => [agentId, topicId, paths, options]),
+        onAddFileToInput: on('add-file-to-input'),
+        takeComposerDrafts: invoke('composer-drafts:take'),
+        patchComposerDrafts: send('composer-drafts:patch', 'patch'),
+        saveComposerDrafts: invoke('composer-drafts:save', 'patch'),
+    },
+};

@@ -1,2060 +1,1766 @@
-// Musicmodules/music.js - Rewritten for Python Hi-Fi Audio Engine
+// Musicmodules/music.js - Entry Point for the Refactored Music Player
 document.addEventListener('DOMContentLoaded', () => {
-    // --- DOM Element Selections ---
-    const playPauseBtn = document.getElementById('play-pause-btn');
-    const prevBtn = document.getElementById('prev-btn');
-    const nextBtn = document.getElementById('next-btn');
-    const modeBtn = document.getElementById('mode-btn');
-    const volumeBtn = document.getElementById('volume-btn'); // 音量功能暂时由UI控制，不与引擎交互
-    const volumeSlider = document.getElementById('volume-slider'); // 同上
-    const progressContainer = document.querySelector('.progress-container');
-    const progressBar = document.querySelector('.progress-bar');
-    const progress = document.querySelector('.progress');
-    const currentTimeEl = document.querySelector('.current-time');
-    const durationEl = document.querySelector('.duration');
-    const albumArt = document.querySelector('.album-art');
-    const albumArtWrapper = document.querySelector('.album-art-wrapper');
-    const trackTitle = document.querySelector('.track-title');
-    const trackArtist = document.querySelector('.track-artist');
-    const trackBitrate = document.querySelector('.track-bitrate');
-    const playlistEl = document.getElementById('playlist');
-    const addFolderBtn = document.getElementById('add-folder-btn');
-    const searchInput = document.getElementById('search-input');
-    const loadingIndicator = document.getElementById('loading-indicator');
-    const scanProgressContainer = document.querySelector('.scan-progress-container');
-    const scanProgressBar = document.querySelector('.scan-progress-bar');
-    const scanProgressLabel = document.querySelector('.scan-progress-label');
-    const playerBackground = document.getElementById('player-background');
-    const visualizerCanvas = document.getElementById('visualizer');
-    const visualizerCtx = visualizerCanvas.getContext('2d');
-    const shareBtn = document.getElementById('share-btn');
-    // --- New UI Elements for WASAPI ---
-    const deviceSelect = document.getElementById('device-select');
-    const wasapiSwitch = document.getElementById('wasapi-switch');
-    const eqSwitch = document.getElementById('eq-switch');
-    const eqBandsContainer = document.getElementById('eq-bands');
-    const eqPresetSelect = document.getElementById('eq-preset-select');
-    const eqSection = document.getElementById('eq-section');
-    const eqTypeSelect = document.getElementById('eq-type-select');
-    const ditherSwitch = document.getElementById('dither-switch');
-    const replaygainSwitch = document.getElementById('replaygain-switch');
-    const upsamplingSelect = document.getElementById('upsampling-select');
-    const lyricsContainer = document.getElementById('lyrics-container');
-    const lyricsList = document.getElementById('lyrics-list');
+    const PLAY_MODE_STORAGE_KEY = 'musicPlayMode';
+    const PLAY_MODES = Object.freeze(['repeat', 'repeat-one', 'shuffle']);
+    const storedPlayMode = localStorage.getItem(PLAY_MODE_STORAGE_KEY);
+    const initialPlayModeIndex = Math.max(0, PLAY_MODES.indexOf(storedPlayMode));
+    const LOUDNESS_MODE_ALIASES = Object.freeze({ album: 'replaygain_album', streaming: 'track' });
+    const normalizeLoudnessMode = (mode) => LOUDNESS_MODE_ALIASES[mode] || mode || 'track';
 
-    const phantomAudio = document.getElementById('phantom-audio');
+    const app = {
+        // --- DOM Elements ---
+        playPauseBtn: document.getElementById('play-pause-btn'),
+        prevBtn: document.getElementById('prev-btn'),
+        nextBtn: document.getElementById('next-btn'),
+        modeBtn: document.getElementById('mode-btn'),
+        volumeBtn: document.getElementById('volume-btn'),
+        volumeSlider: document.getElementById('volume-slider'),
+        progressContainer: document.querySelector('.progress-container'),
+        progressBar: document.querySelector('.progress-bar'),
+        progress: document.querySelector('.progress'),
+        currentTimeEl: document.querySelector('.current-time'),
+        durationEl: document.querySelector('.duration'),
+        albumArt: document.querySelector('.album-art'),
+        albumArtWrapper: document.querySelector('.album-art-wrapper'),
+        trackTitle: document.querySelector('.track-title'),
+        trackArtist: document.querySelector('.track-artist'),
+        trackBitrate: document.querySelector('.track-bitrate'),
+        playlistEl: document.getElementById('playlist'),
+        addFolderBtn: document.getElementById('add-folder-btn'),
+        searchInput: document.getElementById('search-input'),
+        loadingIndicator: document.getElementById('loading-indicator'),
+        scanProgressContainer: document.querySelector('.scan-progress-container'),
+        scanProgressBar: document.querySelector('.scan-progress-bar'),
+        scanProgressLabel: document.querySelector('.scan-progress-label'),
+        playerBackground: document.getElementById('player-background'),
+        visualizerCanvas: document.getElementById('visualizer'),
+        visualizerCtx: document.getElementById('visualizer').getContext('2d'),
+        shareBtn: document.getElementById('share-btn'),
+        deviceSelect: document.getElementById('device-select'),
+        wasapiSwitch: document.getElementById('wasapi-switch'),
+        eqSwitch: document.getElementById('eq-switch'),
+        eqBandsContainer: document.getElementById('eq-bands'),
+        eqPresetSelect: document.getElementById('eq-preset-select'),
+        eqSection: document.getElementById('eq-section'),
+        eqTypeSelect: document.getElementById('eq-type-select'),
+        firTapsSelect: document.getElementById('fir-taps-select'),
+        ditherSwitch: document.getElementById('dither-switch'),
+        replaygainSwitch: document.getElementById('replaygain-switch'),
+        upsamplingSelect: document.getElementById('upsampling-select'),
+        resampleQualitySelect: document.getElementById('resample-quality-select'),
+        resampleCacheSwitch: document.getElementById('resample-cache-switch'),
+        preemptiveResampleSwitch: document.getElementById('preemptive-resample-switch'),
+        lyricsContainer: document.getElementById('lyrics-container'),
+        lyricsList: document.getElementById('lyrics-list'),
+        irSwitch: document.getElementById('ir-switch'),
+        irPresetSelect: document.getElementById('ir-preset-select'),
+        irLoadBtn: document.getElementById('ir-load-btn'),
+        irStatus: document.getElementById('ir-status'),
+        loudnessSwitch: document.getElementById('loudness-switch'),
+        loudnessModeSelect: document.getElementById('loudness-mode-select'),
+        loudnessLufsSlider: document.getElementById('loudness-lufs-slider'),
+        loudnessLufsValue: document.getElementById('loudness-lufs-value'),
+        loudnessPreampSlider: document.getElementById('loudness-preamp-slider'),
+        loudnessPreampValue: document.getElementById('loudness-preamp-value'),
+        loudnessInfo: document.getElementById('loudness-info'),
+        loudnessCurrentLufs: document.getElementById('loudness-current-lufs'),
+        saturationSwitch: document.getElementById('saturation-switch'),
+        saturationTypeSelect: document.getElementById('saturation-type-select'),
+        saturationDriveSlider: document.getElementById('saturation-drive-slider'),
+        saturationDriveValue: document.getElementById('saturation-drive-value'),
+        saturationMixSlider: document.getElementById('saturation-mix-slider'),
+        saturationMixValue: document.getElementById('saturation-mix-value'),
+        crossfeedSwitch: document.getElementById('crossfeed-switch'),
+        crossfeedMixSlider: document.getElementById('crossfeed-mix-slider'),
+        crossfeedMixValue: document.getElementById('crossfeed-mix-value'),
+        dynamicLoudnessSwitch: document.getElementById('dynamic-loudness-switch'),
+        crossfadeSelect: document.getElementById('crossfade-select'),
+        dynamicLoudnessStrengthSlider: document.getElementById('dynamic-loudness-strength-slider'),
+        dynamicLoudnessStrengthValue: document.getElementById('dynamic-loudness-strength-value'),
+        dynamicLoudnessFactor: document.getElementById('dynamic-loudness-factor'),
+        outputBitsSelect: document.getElementById('output-bits-select'),
+        noiseShaperCurveSelect: document.getElementById('noise-shaper-curve-select'),
+        phantomAudio: document.getElementById('phantom-audio'),
+        minimizeBtn: document.getElementById('minimize-music-btn'),
+        maximizeBtn: document.getElementById('maximize-music-btn'),
+        closeBtn: document.getElementById('close-music-btn'),
+        leftSidebar: document.getElementById('left-sidebar'),
+        sidebarTabs: document.querySelectorAll('.sidebar-tab'),
+        sidebarFooter: document.getElementById('sidebar-footer'),
+        createPlaylistBtn: document.getElementById('create-playlist-btn'),
+        playlistDialog: document.getElementById('playlist-dialog'),
+        playlistNameInput: document.getElementById('playlist-name-input'),
+        dialogCancel: document.getElementById('dialog-cancel'),
+        dialogConfirm: document.getElementById('dialog-confirm'),
+        contextMenu: document.getElementById('track-context-menu'),
+        playlistSubmenu: document.getElementById('playlist-submenu'),
+        playlistEditModal: document.getElementById('playlist-edit-modal'),
+        modalPlaylistTitle: document.getElementById('modal-playlist-title'),
+        modalCloseBtn: document.getElementById('modal-close-btn'),
+        modalSearchInput: document.getElementById('modal-search-input'),
+        modalSongList: document.getElementById('modal-song-list'),
+        modalCount: document.getElementById('modal-count'),
+        modalDoneBtn: document.getElementById('modal-done-btn'),
+        webdavModal: document.getElementById('webdav-modal'),
+        webdavModalClose: document.getElementById('webdav-modal-close'),
+        webdavServerList: document.getElementById('webdav-server-list'),
+        webdavAddServerBtn: document.getElementById('webdav-add-server-btn'),
+        webdavFileList: document.getElementById('webdav-file-list'),
+        webdavBreadcrumb: document.getElementById('webdav-breadcrumb'),
+        webdavScanBtn: document.getElementById('webdav-scan-btn'),
+        webdavImportBtn: document.getElementById('webdav-import-btn'),
+        webdavServerDialog: document.getElementById('webdav-server-dialog'),
+        webdavDialogCancel: document.getElementById('webdav-dialog-cancel'),
+        webdavDialogTest: document.getElementById('webdav-dialog-test'),
+        webdavDialogConfirm: document.getElementById('webdav-dialog-confirm'),
+        webdavDialogStatus: document.getElementById('webdav-dialog-status'),
+        addWebDavBtn: document.getElementById('add-webdav-btn'),
+        semanticSearchBtn: document.getElementById('semantic-search-btn'),
+        lyricsFetchModal: document.getElementById('lyrics-fetch-modal'),
+        lyricsFetchClose: document.getElementById('lyrics-fetch-close'),
+        lyricsFetchTrack: document.getElementById('lyrics-fetch-track'),
+        lyricsFetchTitle: document.getElementById('lyrics-fetch-title'),
+        lyricsFetchArtist: document.getElementById('lyrics-fetch-artist'),
+        lyricsFetchSearchBtn: document.getElementById('lyrics-fetch-search-btn'),
+        lyricsFetchStatus: document.getElementById('lyrics-fetch-status'),
+        lyricsFetchResults: document.getElementById('lyrics-fetch-results'),
+        lyricsFetchSelection: document.getElementById('lyrics-fetch-selection'),
+        lyricsFetchApply: document.getElementById('lyrics-fetch-apply'),
+        api: window.utilityAPI || window.electronAPI,
 
-    // --- Custom Title Bar ---
-    const minimizeBtn = document.getElementById('minimize-music-btn');
-    const maximizeBtn = document.getElementById('maximize-music-btn');
-    const closeBtn = document.getElementById('close-music-btn');
+        // --- State Variables ---
+        playlist: [],
+        currentFilteredTracks: null,
+        filteredPlaylistSource: null,
+        currentTrackIndex: 0,
+        isPlaying: false,
+        playModes: PLAY_MODES,
+        currentPlayMode: initialPlayModeIndex,
+        currentDeviceId: null,
+        useWasapiExclusive: false,
+        eqEnabled: false,
+        eqBands: { "32": 0, "64": 0, "125": 0, "250": 0, "500": 0, "1k": 0, "2k": 0, "4k": 0, "8k": 0, "16k": 0 },
+        eqPresets: {
+            'balance': { "32": 0, "64": 0, "125": 0, "250": 0, "500": 0, "1k": 0, "2k": 0, "4k": 0, "8k": 0, "16k": 0 },
+            'classical': { "32": 0, "64": 0, "125": 0, "250": 0, "500": 0, "1k": 0, "2k": 4, "4k": 4, "8k": 4, "16k": -2 },
+            'pop': { "32": -2, "64": 0, "125": 2, "250": 4, "500": -2, "1k": -2, "2k": 0, "4k": 0, "8k": 0, "16k": -2 },
+            'rock': { "32": 4, "64": 4, "125": 3, "250": 1, "500": -2, "1k": -2, "2k": 0, "4k": 2, "8k": 4, "16k": 4 },
+            'electronic': { "32": 6, "64": 5, "125": 0, "250": -2, "500": -2, "1k": 0, "2k": 2, "4k": 4, "8k": 5, "16k": 6 },
+            'acg_vocal': { "32": -2, "64": -2, "125": -1, "250": 0, "500": 2, "1k": 4, "2k": 5, "4k": 4, "8k": 2, "16k": 0 }
+        },
+        targetUpsamplingRate: 0,
+        irEnabled: false,
+        irLoadedPath: null,
+        loudnessEnabled: true,
+        loudnessMode: 'track',
+        targetLufs: -12.0,
+        loudnessPreampDb: 0.0,
+        saturationEnabled: false,
+        saturationType: 'tube',
+        saturationDrive: 0.25,
+        saturationMix: 0.2,
+        crossfeedEnabled: false,
+        crossfeedMix: 0.3,
+        dynamicLoudnessEnabled: false,
+        dynamicLoudnessStrength: 1.0,
+        outputBits: 32,
+        noiseShaperCurve: 'TpdfOnly',
 
-    // --- Sidebar Elements ---
-    const leftSidebar = document.getElementById('left-sidebar');
-    const sidebarTabs = document.querySelectorAll('.sidebar-tab');
-    const sidebarContent = document.getElementById('sidebar-content');
-    const sidebarFooter = document.getElementById('sidebar-footer');
-    const createPlaylistBtn = document.getElementById('create-playlist-btn');
+        // --- Visualizer State ---
+        ws: null,
+        animationFrameId: null,
+        targetVisualizerData: [],
+        currentVisualizerData: [],
+        easingFactor: 0.18,
+        visualizerColor: { r: 0, g: 195, b: 255 },
+        particles: [],
+        PARTICLE_COUNT: 45,
+        COVER_MID_START_RATIO: 0.12,
+        COVER_MID_END_RATIO: 0.42,
+        COVER_PULSE_FLOOR: 0.22,
+        COVER_PULSE_INTENSITY: 0.13,
+        COVER_PULSE_SMOOTHING: 0.45,
+        coverPulseEnergy: 0,
+        bassScale: 1.0,
 
-    // --- Context Menu Elements ---
-    const contextMenu = document.getElementById('track-context-menu');
-    const playlistSubmenu = document.getElementById('playlist-submenu');
+        // --- Lyrics State ---
+        currentLyrics: [],
+        currentLyricIndex: -1,
+        lastKnownCurrentTime: 0,
+        lastKnownDuration: 0,
+        lastStateUpdateTime: 0,
+        lyricOffset: 0,
+        lyricSpeedFactor: 1.0,
+        lyricsRequestToken: 0,
 
-    // --- Dialog Elements ---
-    const playlistDialog = document.getElementById('playlist-dialog');
-    const playlistNameInput = document.getElementById('playlist-name-input');
-    const dialogCancel = document.getElementById('dialog-cancel');
-    const dialogConfirm = document.getElementById('dialog-confirm');
-
-    // --- Playlist Edit Modal Elements ---
-    const playlistEditModal = document.getElementById('playlist-edit-modal');
-    const modalPlaylistTitle = document.getElementById('modal-playlist-title');
-    const modalSearchInput = document.getElementById('modal-search-input');
-    const modalSongList = document.getElementById('modal-song-list');
-    const modalCount = document.getElementById('modal-count');
-    const modalCloseBtn = document.getElementById('modal-close-btn');
-    const modalDoneBtn = document.getElementById('modal-done-btn');
-
-    // --- State Variables ---
-    let playlist = [];
-    let currentTrackIndex = 0;
-    let isPlaying = false; // 本地UI状态，会与引擎同步
-    const playModes = ['repeat', 'repeat-one', 'shuffle'];
-    let currentPlayMode = 0;
-    let currentTheme = 'dark';
-    let currentLyrics = [];
-    let currentLyricIndex = -1;
-    let lyricOffset = -0.05; // In seconds. Negative value makes lyrics appear earlier to compensate for UI lag.
-    let lyricSpeedFactor = 1.0; // Should be 1.0 for correctly timed LRC files.
-    let lastKnownCurrentTime = 0;
-    let lastStateUpdateTime = 0;
-    let lastKnownDuration = 0;
-    let wnpAdapter; // Rainmeter WebNowPlaying Adapter
-    let visualizerColor = { r: 118, g: 106, b: 226 };
-    let statePollInterval; // 用于轮询状态的定时器
-    let currentDeviceId = null;
-    let useWasapiExclusive = false;
-    let targetUpsamplingRate = 0;
-    let eqEnabled = false;
-
-    // --- Sidebar State ---
-    let currentSidebarView = 'all';
-    let customPlaylists = [];
-    let filteredPlaylistSource = null; // { type: 'album'|'artist'|'playlist', name: string, id?: number }
-    let pendingAddToPlaylist = null; // Callback for dialog
-    let editingPlaylistId = null; // Currently editing playlist in modal
-    let modalSearchQuery = ''; // Search filter for modal
-    let lastModalClickIndex = -1; // For shift-select in modal
-    let currentFilteredTracks = null; // Active playlist tracks for shuffle scope
-    let shuffleQueue = [];
-    let lastShuffleList = null;
-
-    const eqBands = {
-        '31': 0, '62': 0, '125': 0, '250': 0, '500': 0,
-        '1k': 0, '2k': 0, '4k': 0, '8k': 0, '16k': 0
-    };
-    const eqPresets = {
-        'balance': { '31': 0, '62': 0, '125': 0, '250': 0, '500': 0, '1k': 0, '2k': 0, '4k': 0, '8k': 0, '16k': 0 },
-        'classical': { '31': 0, '62': 0, '125': 0, '250': -2, '500': -4, '1k': -5, '2k': -4, '4k': -3, '8k': 2, '16k': 3 },
-        'pop': { '31': 2, '62': 4, '125': 5, '250': 2, '500': -1, '1k': -2, '2k': 0, '4k': 3, '8k': 4, '16k': 5 },
-        'rock': { '31': 5, '62': 3, '125': -2, '250': -4, '500': -1, '1k': 2, '2k': 5, '4k': 6, '8k': 7, '16k': 7 },
-        'electronic': { '31': 6, '62': 5, '125': 2, '250': 0, '500': -2, '1k': 0, '2k': 3, '4k': 5, '8k': 6, '16k': 7 },
-        'acg_vocal': { '31': 1, '62': 2, '125': -1, '250': 1, '500': -2, '1k': 2, '2k': 5, '4k': 4, '8k': 3, '16k': 2 },
-    };
-    let isDraggingProgress = false;
-
-    // --- Visualizer State ---
-    let animationFrameId;
-    let targetVisualizerData = [];
-    let currentVisualizerData = [];
-    const easingFactor = 0.2; // 缓动因子，值越小动画越平滑
-    let bassScale = 1.0; // 用于专辑封面 Bass 动画
-    const BASS_BOOST = 1.06; // Bass 触发时的放大系数
-    const BASS_DECAY = 0.96; // 动画恢复速度
-    const BASS_THRESHOLD = 0.55; // Bass 触发阈值
-    let particles = []; // 用于存储粒子
-    const PARTICLE_COUNT = 80; // 定义粒子数量
-
-    // --- Particle Class ---
-    class Particle {
-        constructor(x, y) {
-            this.x = x;
-            this.y = y;
-            this.targetY = y;
-            this.vy = 0; // Vertical velocity
-            this.size = 1.1;
-            this.spring = 0.08; // Spring stiffness
-            this.friction = 0.85; // Friction/damping
-        }
-
-        update() {
-            // Spring physics for a bouncy effect
-            const dy = this.targetY - this.y;
-            const ay = dy * this.spring;
-            this.vy += ay;
-            this.vy *= this.friction;
-            this.y += this.vy;
-        }
-
-    }
-
-    const recreateParticles = () => {
-        particles.length = 0; // Clear existing particles, more performant
-        if (visualizerCanvas.width > 0) {
-            // Distribute particles across the full width of the canvas
-            for (let i = 0; i < PARTICLE_COUNT; i++) {
-                // This ensures the first particle is at x=0 and the last is at x=width
-                const x = visualizerCanvas.width * (i / (PARTICLE_COUNT - 1));
-                // Initially place them slightly above the bottom
-                particles.push(new Particle(x, visualizerCanvas.height - 10));
-            }
-        }
-    };
-
-    // --- WebSocket for Visualization (Native WebSocket) ---
-    // Replaced socket.io with native WebSocket for Rust server compatibility
-    let ws = null;
-    const connectWebSocket = () => {
-        ws = new WebSocket("ws://127.0.0.1:63789/ws");
-
-        ws.onopen = () => {
-            console.log('[Music.js] Connected to Rust Audio Engine via WebSocket.');
-            if (!animationFrameId) {
-                startVisualizerAnimation(); // Start animation loop
-            }
-        };
-
-        ws.onmessage = (event) => {
-            try {
-                const message = JSON.parse(event.data);
-                if (message.type === 'spectrum_data') {
-                    if (isPlaying) {
-                        targetVisualizerData = message.data;
-                        if (currentVisualizerData.length === 0) {
-                            currentVisualizerData = Array(targetVisualizerData.length).fill(0);
-                        }
-                    }
-                }
-            } catch (e) {
-                console.error('[Music.js] Failed to parse WebSocket message:', e);
-            }
-        };
-
-        ws.onclose = () => {
-            // console.log('[Music.js] Disconnected from Rust Audio Engine WebSocket. Retrying in 5s...');
-            setTimeout(connectWebSocket, 5000);
-        };
-
-        ws.onerror = (err) => {
-            console.error('[Music.js] WebSocket error:', err);
-            ws.close();
-        };
-    };
-
-    connectWebSocket();
-
-
-    // --- Helper Functions ---
-    const formatTime = (seconds) => {
-        const minutes = Math.floor(seconds / 60);
-        const secs = Math.floor(seconds % 60);
-        return `${minutes}:${secs < 10 ? '0' : ''}${secs}`;
-    };
-
-    const updateBlurredBackground = (imageUrl) => {
-        if (playerBackground) {
-            // 如果 imageUrl 是 'none'，它会清除背景图片，从而显示全局背景
-            playerBackground.style.backgroundImage = imageUrl;
-        }
-    };
-
-    const hexToRgb = (hex) => {
-        if (!hex) return null;
-        const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex.trim());
-        return result ? {
-            r: parseInt(result[1], 16),
-            g: parseInt(result[2], 16),
-            b: parseInt(result[3], 16)
-        } : null;
-    };
-
-    // --- Rainmeter WebNowPlaying Adapter ---
-    class WebNowPlayingAdapter {
-        constructor() {
-            this.ws = null;
-            this.reconnectInterval = 5000; // 5 seconds
-            this.connect();
-        }
-
-        connect() {
-            try {
-                // WebNowPlaying default port is 8974
-                this.ws = new WebSocket('ws://127.0.0.1:8974');
-
-                this.ws.onopen = () => {
-                    console.log('[WebNowPlaying] Connected to Rainmeter.');
-                    this.sendUpdate(); // Send initial state
-                };
-
-                this.ws.onerror = (err) => {
-                    // This will fire on connection refusal, ignore silently
-                    this.ws = null;
-                };
-
-                this.ws.onclose = () => {
-                    // Automatically try to reconnect
-                    this.ws = null;
-                    setTimeout(() => this.connect(), this.reconnectInterval);
-                };
-            } catch (e) {
-                setTimeout(() => this.connect(), this.reconnectInterval);
-            }
-        }
-
-        sendUpdate() {
-            if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-
-            const track = playlist.length > 0 ? playlist[currentTrackIndex] : null;
-            const currentMode = playModes[currentPlayMode];
-
-            const data = {
-                player: 'VCP Music Player',
-                state: !track ? 0 : (isPlaying ? 1 : 2), // 0=stopped, 1=playing, 2=paused
-                title: track ? track.title || '' : 'No Track Loaded',
-                artist: track ? track.artist || '' : '',
-                album: track ? track.album || '' : '',
-                cover: track && track.albumArt ? 'file://' + track.albumArt.replace(/\\/g, '/') : '',
-                duration: lastKnownDuration || 0,
-                position: lastKnownCurrentTime || 0,
-                volume: Math.round(parseFloat(volumeSlider.value) * 100),
-                rating: 0, // Not implemented
-                // WebNowPlaying standard: 0=off, 1=repeat track, 2=repeat playlist
-                repeat: currentMode === 'repeat-one' ? 1 : (currentMode === 'repeat' ? 2 : 0),
-                shuffle: currentMode === 'shuffle' ? 1 : 0
-            };
-
-            try {
-                this.ws.send(JSON.stringify(data));
-            } catch (e) {
-                console.error('[WebNowPlaying] Failed to send update:', e);
-            }
-        }
-    }
-
-    // --- Media Session API Integration ---
-    const setupMediaSessionHandlers = () => {
-        if (!('mediaSession' in navigator)) {
-            return;
-        }
-        // 显式绑定 MediaSession 动作，确保 AirPods 手势能触发 playTrack/pauseTrack
-        navigator.mediaSession.setActionHandler('play', () => {
-            console.log('[MediaSession] Play action triggered');
-            playTrack();
-        });
-        navigator.mediaSession.setActionHandler('pause', () => {
-            console.log('[MediaSession] Pause action triggered');
-            pauseTrack();
-        });
-        navigator.mediaSession.setActionHandler('previoustrack', prevTrack);
-        navigator.mediaSession.setActionHandler('nexttrack', nextTrack);
-
-        // 监听 phantomAudio 的播放事件，作为 AirPods 手势的补充触发源
-        phantomAudio.onplay = () => {
-            if (!isPlaying) {
-                console.log('[PhantomAudio] Play event detected');
-                playTrack();
-            }
-        };
-        phantomAudio.onpause = () => {
-            if (isPlaying) {
-                console.log('[PhantomAudio] Pause event detected');
-                pauseTrack();
-            }
-        };
+        // --- Other State ---
+        currentTheme: 'dark',
+        statePollInterval: null,
+        isTrackLoading: false,
+        pendingLoadRequestId: 0,
+        pendingTrackPath: null,
+        isPreloadingNext: false,
+        saveSettingsTimer: null,
+        backgroundTransitionTimer: null,
+        backgroundTransitionToken: 0,
+        customPlaylists: [],
+        currentSidebarView: 'all',
+        contextMenuTrackIndex: null,
+        editingPlaylistId: null,
+        modalSearchQuery: '',
+        lastModalClickIndex: -1,
+        pendingAddToPlaylist: null,
+        webdavServers: [],
+        activeWebDavServer: null,
+        webdavCurrentPath: '/',
+        webdavScannedTracks: [],
+        shuffleQueue: [],
+        lastShuffleList: null,
+        wnpAdapter: null,
+        _gaplessJustSwitched: false,
+        _gaplessSwitchTimer: null,
+        dragInProgress: false,
+        isChangingState: false,
+        lastCommandTime: 0,
+        expectedPlayingState: false,
+        isSemanticSearchActive: false,
+        isSemanticSearching: false,
+        isStageActive: false,
+        stageHost: null,
+        lyricsFetchTrackIndex: null,
+        lyricsFetchCandidates: [],
+        selectedLyricsCandidateKey: null,
+        lyricsFetchRequestToken: 0,
+        sidebarScrollEndTimer: null,
+        isSidebarScrolling: false,
+        silentAudioUrl: null,
+        destroyed: false,
     };
 
-    const updateMediaSessionMetadata = () => {
-        if (!('mediaSession' in navigator) || playlist.length === 0 || !playlist[currentTrackIndex]) {
-            return;
+
+    let disposeAudioEngineStatus = null;
+    let disposeElectronHandlers = null;
+    let disposeEventListeners = null;
+    let modalSearchTimer = null;
+    app.destroy = () => {
+        if (app.destroyed) return;
+        app.destroyed = true;
+        app.lyricsRequestToken++;
+        app.disposeCurrentLyricsQuery?.();
+        app.disposeCurrentLyricsQuery = null;
+        disposeAudioEngineStatus?.();
+        disposeAudioEngineStatus = null;
+        disposeElectronHandlers?.();
+        disposeElectronHandlers = null;
+        disposeEventListeners?.();
+        disposeEventListeners = null;
+
+        app.stageHost?.destroy?.();
+        app.destroyAmbientPixi?.();
+        app.destroyVisualizer?.();
+        app.wnpAdapter?.destroy?.();
+        app.wnpAdapter = null;
+
+        app.stopStatePolling?.();
+        if (app.saveSettingsTimer) {
+            clearTimeout(app.saveSettingsTimer);
+            app.saveSettingsTimer = null;
         }
-        const track = playlist[currentTrackIndex];
-        const artworkSrc = track.albumArt ? `file://${track.albumArt.replace(/\\/g, '/')}` : '';
-
-        navigator.mediaSession.metadata = new MediaMetadata({
-            title: track.title || '未知标题',
-            artist: track.artist || '未知艺术家',
-            album: track.album || 'VCP Music Player', // Default album name
-            artwork: artworkSrc ? [{ src: artworkSrc }] : []
-        });
-
-        // 强制更新播放状态，确保系统控制中心与引擎同步
-        navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-    };
-
-    // --- Core Player Logic ---
-    const loadTrack = async (trackIndex, andPlay = true) => {
-        if (playlist.length === 0) {
-            // 清空UI
-            trackTitle.textContent = '未选择歌曲';
-            trackArtist.textContent = '未知艺术家';
-            trackBitrate.textContent = '';
-            const defaultArtUrl = `url('../assets/${currentTheme === 'light' ? 'musiclight.jpeg' : 'musicdark.jpeg'}')`;
-            albumArt.style.backgroundImage = defaultArtUrl;
-            updateBlurredBackground('none'); // 没有歌曲时，回退到全局背景
-            renderPlaylist(currentFilteredTracks);
-            return;
+        if (app.searchInputTimer) {
+            clearTimeout(app.searchInputTimer);
+            app.searchInputTimer = null;
         }
-
-        currentTrackIndex = trackIndex;
-        const track = playlist[trackIndex];
-
-        // 更新UI
-        trackTitle.textContent = track.title || '未知标题';
-        trackArtist.textContent = track.artist || '未知艺术家';
-        if (track.bitrate) {
-            trackBitrate.textContent = `${Math.round(track.bitrate / 1000)} kbps`;
-        } else {
-            trackBitrate.textContent = '';
+        if (modalSearchTimer) {
+            clearTimeout(modalSearchTimer);
+            modalSearchTimer = null;
         }
-
-        const defaultArtUrl = `url('../assets/${currentTheme === 'light' ? 'musiclight.jpeg' : 'musicdark.jpeg'}')`;
-        if (track.albumArt) {
-            const albumArtUrl = `url('file://${track.albumArt.replace(/\\/g, '/')}')`;
-            albumArt.style.backgroundImage = albumArtUrl;
-            updateBlurredBackground(albumArtUrl);
-        } else {
-            albumArt.style.backgroundImage = defaultArtUrl;
-            updateBlurredBackground('none'); // 没有封面时，回退到全局背景
+        if (app.backgroundTransitionTimer) {
+            clearTimeout(app.backgroundTransitionTimer);
+            app.backgroundTransitionTimer = null;
         }
-
-        renderPlaylist(currentFilteredTracks);
-        fetchAndDisplayLyrics(track.artist, track.title);
-        updateMediaSessionMetadata(); // Update OS media controls
-        if (wnpAdapter) wnpAdapter.sendUpdate();
-
-        // 通过IPC让主进程通知Python引擎加载文件
-        const result = await window.electron.invoke('music-load', track);
-        if (result && result.status === 'success') {
-            updateUIWithState(result.state);
-            if (andPlay) {
-                playTrack();
-            }
-        } else {
-            console.error("Failed to load track in audio engine:", result.message);
+        if (app._gaplessSwitchTimer) {
+            clearTimeout(app._gaplessSwitchTimer);
+            app._gaplessSwitchTimer = null;
         }
-    };
-
-    const playTrack = async () => {
-        if (playlist.length === 0) return;
-        const result = await window.electron.invoke('music-play');
-        if (result.status === 'success') {
-            isPlaying = true;
-            playPauseBtn.classList.add('is-playing');
-            // AirPods 手势恢复播放依赖于 phantomAudio 的状态同步
-            // 循环播放占位音频，防止其结束后导致 MediaSession 状态失效
-            phantomAudio.loop = true;
-            phantomAudio.play().catch(e => console.error("Phantom audio play failed:", e));
-
-            if ('mediaSession' in navigator) {
-                navigator.mediaSession.playbackState = 'playing';
-            }
-            startStatePolling();
-            if (wnpAdapter) wnpAdapter.sendUpdate();
+        if (app.sidebarScrollEndTimer) {
+            clearTimeout(app.sidebarScrollEndTimer);
+            app.sidebarScrollEndTimer = null;
         }
-    };
-
-    const pauseTrack = async () => {
-        const result = await window.electron.invoke('music-pause');
-        if (result.status === 'success') {
-            isPlaying = false;
-            playPauseBtn.classList.remove('is-playing');
-            // AirPods 离开耳朵或手势暂停时，同步暂停 phantomAudio
-            phantomAudio.pause();
-            if ('mediaSession' in navigator) {
-                navigator.mediaSession.playbackState = 'paused';
-            }
-            stopStatePolling();
-            if (wnpAdapter) wnpAdapter.sendUpdate();
-        }
-    };
-
-    const prevTrack = () => {
-        currentTrackIndex = (currentTrackIndex - 1 + playlist.length) % playlist.length;
-        loadTrack(currentTrackIndex);
-        if (wnpAdapter) wnpAdapter.sendUpdate();
-    };
-
-    const nextTrack = () => {
-        // Use filtered tracks if a playlist is active, otherwise use all tracks
-        const activeList = currentFilteredTracks || playlist;
-
-        // Reset shuffle queue if the active list has changed
-        if (lastShuffleList !== activeList) {
-            shuffleQueue = [];
-            lastShuffleList = activeList;
-        }
-
-        if (activeList.length <= 1) {
-            if (activeList.length === 1) {
-                const track = activeList[0];
-                const idx = playlist.indexOf(track);
-                if (idx !== -1) loadTrack(idx);
-            }
-            return;
-        }
-
-        switch (playModes[currentPlayMode]) {
-            case 'repeat':
-                // Find current track's position in active list
-                const currentTrack = playlist[currentTrackIndex];
-                const currentPosInActive = activeList.indexOf(currentTrack);
-                if (currentPosInActive !== -1) {
-                    const nextPosInActive = (currentPosInActive + 1) % activeList.length;
-                    const nextTrack = activeList[nextPosInActive];
-                    currentTrackIndex = playlist.indexOf(nextTrack);
-                } else {
-                    // Current track not in active list, pick first from active
-                    currentTrackIndex = playlist.indexOf(activeList[0]);
-                }
-                break;
-            case 'repeat-one':
-                // 引擎会在播放结束时停止，我们需要在这里重新加载并播放
-                break;
-            case 'shuffle':
-                // If queue is empty, refill it with all indices from activeList
-                if (shuffleQueue.length === 0) {
-                    shuffleQueue = Array.from({ length: activeList.length }, (_, i) => i);
-                    // Fisher-Yates shuffle algorithm
-                    for (let i = shuffleQueue.length - 1; i > 0; i--) {
-                        const j = Math.floor(Math.random() * (i + 1));
-                        [shuffleQueue[i], shuffleQueue[j]] = [shuffleQueue[j], shuffleQueue[i]];
-                    }
-                    
-                    // Avoid playing the same song again immediately if it's the first in the new queue
-                    if (shuffleQueue.length > 1) {
-                        const firstTrack = activeList[shuffleQueue[0]];
-                        if (playlist.indexOf(firstTrack) === currentTrackIndex) {
-                            // Move the first element to the end
-                            shuffleQueue.push(shuffleQueue.shift());
-                        }
-                    }
-                }
-                
-                const nextIndexInActive = shuffleQueue.shift();
-                const selectedTrack = activeList[nextIndexInActive];
-                currentTrackIndex = playlist.indexOf(selectedTrack);
-                break;
-        }
-        loadTrack(currentTrackIndex);
-        if (wnpAdapter) wnpAdapter.sendUpdate();
-    };
-
-    // --- UI Update and State Management ---
-    const updateUIWithState = (state) => {
-        if (!state) return;
+        app.isSidebarScrolling = false;
+        app.leftSidebar?.classList.remove('sidebar-is-scrolling');
+        document.body.classList.remove('sidebar-is-scrolling');
 
         if ('mediaSession' in navigator) {
-            navigator.mediaSession.playbackState = (state.is_playing && !state.is_paused) ? 'playing' : 'paused';
+            ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto'].forEach((action) => {
+                try { navigator.mediaSession.setActionHandler(action, null); } catch (error) {}
+            });
+            navigator.mediaSession.metadata = null;
         }
 
-        isPlaying = state.is_playing && !state.is_paused;
-        playPauseBtn.classList.toggle('is-playing', isPlaying);
+        if (app.phantomAudio) {
+            app.phantomAudio.onplay = null;
+            app.phantomAudio.onpause = null;
+            app.phantomAudio.pause();
+            app.phantomAudio.removeAttribute('src');
+            app.phantomAudio.load();
+        }
+        if (app.silentAudioUrl) {
+            URL.revokeObjectURL(app.silentAudioUrl);
+            app.silentAudioUrl = null;
+        }
 
-        const duration = state.duration || 0;
-        lastKnownDuration = duration; // Store for WebNowPlaying
-        const currentTime = state.current_time || 0;
-        lastKnownCurrentTime = currentTime;
-        lastStateUpdateTime = Date.now();
-
-        durationEl.textContent = formatTime(duration);
-        currentTimeEl.textContent = formatTime(currentTime);
-
-        const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
-        progress.style.width = `${progressPercent}%`;
-
-        // 检查播放是否已结束
-        if (state.is_playing === false && currentTrackIndex !== -1 && currentTime > 0) {
-            // 播放结束
-            // console.log("Playback seems to have ended.");
-            stopStatePolling();
-            if (playModes[currentPlayMode] === 'repeat-one') {
-                loadTrack(currentTrackIndex, true);
-            } else {
-                nextTrack();
-            }
-        }
-        // Update device selection UI
-        if (deviceSelect.value !== state.device_id) {
-            deviceSelect.value = state.device_id;
-        }
-        if (wasapiSwitch.checked !== state.exclusive_mode) {
-            wasapiSwitch.checked = state.exclusive_mode;
-        }
-        // Update EQ UI
-        if (state.eq_enabled !== undefined && eqSwitch.checked !== state.eq_enabled) {
-            eqSwitch.checked = state.eq_enabled;
-            eqSection.classList.toggle('expanded', state.eq_enabled);
-        }
-        if (state.eq_type !== undefined && eqTypeSelect.value !== state.eq_type && !eqTypeSelect.matches(':focus')) {
-            eqTypeSelect.value = state.eq_type;
-        }
-        if (state.dither_enabled !== undefined && ditherSwitch.checked !== state.dither_enabled) {
-            ditherSwitch.checked = state.dither_enabled;
-        }
-        if (state.replaygain_enabled !== undefined && replaygainSwitch.checked !== state.replaygain_enabled) {
-            replaygainSwitch.checked = state.replaygain_enabled;
-        }
-        if (state.eq_bands) {
-            for (const [band, gain] of Object.entries(state.eq_bands)) {
-                const slider = document.getElementById(`eq-${band}`);
-                if (slider && slider.value !== gain) {
-                    slider.value = gain;
-                }
-                eqBands[band] = gain;
-            }
-        }
-        // Update upsampling UI
-        if (state.target_samplerate !== undefined && upsamplingSelect.value !== state.target_samplerate) {
-            upsamplingSelect.value = state.target_samplerate || 0;
-        }
-        if (wnpAdapter) wnpAdapter.sendUpdate();
+        app.currentLyrics = [];
+        app.lyricsFetchCandidates = [];
+        app.currentFilteredTracks = null;
+        app.filteredPlaylistSource = null;
     };
 
-    const pollState = async () => {
-        const result = await window.electron.invoke('music-get-state');
-        if (result.status === 'success') {
-            updateUIWithState(result.state);
+    window.addEventListener('beforeunload', app.destroy, { once: true });
+
+
+    const normalizePlaybackRequest = (payload) => {
+        if (payload?.track && typeof payload.track === 'object') {
+            return {
+                track: payload.track,
+                stageMode: typeof payload.stageMode === 'string' ? payload.stageMode : null
+            };
+        }
+
+        // Backward compatibility for callers that still send the track directly.
+        return {
+            track: payload,
+            stageMode: null
+        };
+    };
+
+    app.playRequestedTrack = async (payload) => {
+        const { track, stageMode } = normalizePlaybackRequest(payload);
+        if (!track || !track.path) return false;
+
+        if (stageMode && app.stageHost) {
+            app.stageHost.setMode(stageMode);
+            app.stageHost.enter();
+        }
+
+        const normalizedTrackPath = app.normalizePathForCompare(track.path);
+        let trackIndex = app.playlist.findIndex(candidate =>
+            app.normalizePathForCompare(candidate.path) === normalizedTrackPath
+        );
+
+        // If path matching fails, use the existing title-based fallback.
+        if (trackIndex === -1 && track.title) {
+            const normalizedTitle = track.title.toLowerCase();
+            trackIndex = app.playlist.findIndex(candidate => {
+                const candidateTitle = (candidate.title || '').toLowerCase();
+                return candidateTitle.includes(normalizedTitle)
+                    || (normalizedTitle.includes(candidateTitle) && candidateTitle.length > 2);
+            });
+        }
+
+        if (trackIndex === -1) {
+            app.playlist.push(track);
+            trackIndex = app.playlist.length - 1;
+            app.renderPlaylist(app.currentFilteredTracks);
+            await app.saveLibrary();
+        }
+
+        await app.loadTrack(trackIndex, true);
+        return true;
+    };
+
+    // --- Audio engine endpoint & status ---
+    // 引擎端口由主进程启动时探测决定；引擎没起来时在窗口顶部说明原因，而不是只显示时长 0:00。
+    const audioEngineNotice = document.getElementById('audio-engine-notice');
+    const applyAudioEngineEndpoint = (endpoint) => {
+        if (!endpoint) return;
+        const previousUrl = app.audioEngineWsUrl;
+        if (endpoint.wsUrl) app.audioEngineWsUrl = endpoint.wsUrl;
+        const failed = endpoint.state === 'failed';
+        if (audioEngineNotice) {
+            audioEngineNotice.hidden = !failed;
+            const detail = audioEngineNotice.querySelector('.audio-engine-notice-detail');
+            if (detail) detail.textContent = failed ? (endpoint.message || '') : '';
+        }
+        // 引擎换了端口重新就绪后，立即连到新地址，不等 5 秒重连。
+        if (endpoint.state === 'ready' && previousUrl && previousUrl !== app.audioEngineWsUrl) {
+            try { app.ws?.close(); } catch (_) { /* ignore */ }
+            app.ws = null;
+            app.connectWebSocket();
+        }
+        recoverAfterEngineRestart(endpoint.state);
+    };
+    // 引擎用着用着崩了又被重启：新引擎里什么都没加载。把那首歌重新加载回去、跳回原来的位置，
+    // 原来在放就接着放。只认「就绪过 → 断了 → 又就绪」，窗口刚打开时的启动过程不算。
+    let engineSeenReady = false;
+    let engineLost = false;
+    const recoverAfterEngineRestart = (state) => {
+        if (state === 'ready') {
+            const lost = engineLost;
+            engineSeenReady = true;
+            engineLost = false;
+            if (!lost) return;
+            const track = app.playlist[app.currentTrackIndex];
+            app.engineTrackPath = null;
+            if (!track) return;
+            const wasPlaying = app.isPlaying === true || app.playIntent === true;
+            const resumeAt = Math.max(0, Number(app.lastKnownCurrentTime) || 0);
+            const index = app.currentTrackIndex;
+            app.skipHistoryOnce = true;
+            // 先加载、跳到原位置再播，不从头响一下。
+            Promise.resolve(app.loadTrack(index, false)).then(async () => {
+                if (app.currentTrackIndex !== index || app.engineTrackPath !== track.path) return; // 期间换了歌
+                if (resumeAt > 1) await app.seekTo(resumeAt);
+                if (wasPlaying && app.currentTrackIndex === index) app.playTrack();
+            }).catch(error => console.warn('[Music] Reload after engine restart failed:', error));
+        } else if (engineSeenReady && (state === 'failed' || state === 'starting' || state === 'stopped')) {
+            engineLost = true;
         }
     };
-
-    const startStatePolling = () => {
-        if (statePollInterval) clearInterval(statePollInterval);
-        statePollInterval = setInterval(pollState, 250); // 每250ms更新一次进度
+    const refreshAudioEngineEndpoint = async () => {
+        if (!app.api?.getAudioEngineEndpoint) return;
+        try {
+            applyAudioEngineEndpoint(await app.api.getAudioEngineEndpoint());
+        } catch (error) {
+            console.warn('[Music] Failed to read audio engine endpoint:', error);
+        }
     };
+    disposeAudioEngineStatus = app.api?.onAudioEngineStatus?.(applyAudioEngineEndpoint) || null;
 
-    const stopStatePolling = () => {
-        clearInterval(statePollInterval);
-        statePollInterval = null;
-    };
+    // --- Initialization ---
+    const init = async () => {
+        // 先于渲染层各模块同步建 DOM 与 WebGL 上下文提前发起互不依赖的只读启动 IPC，
+        // 让主进程并行读曲库/歌单/主题并探测音频引擎，后面仍严格按原顺序应用结果。
+        const endpointPromise = app.api?.getAudioEngineEndpoint?.().catch((error) => {
+            console.warn('[Music] Failed to read audio engine endpoint:', error);
+            return null;
+        });
+        const themePromise = app.api?.getCurrentTheme?.().catch(() => null);
+        const hasPlaylistApi = Boolean(app.api?.getMusicPlaylist);
+        const playlistPromise = hasPlaylistApi ? app.api.getMusicPlaylist() : null;
+        const pendingPromise = hasPlaylistApi ? app.api?.getMusicPendingTrack?.() : null;
+        const customPlaylistsRawPromise = hasPlaylistApi ? app.api?.getCustomPlaylists?.() : null;
+        const initialStatePromise = hasPlaylistApi ? app.api?.getMusicState?.() : null;
 
+        // Setup modules
+        setupUtils(app);
+        if (typeof setupAmbientPixi === 'function') {
+            setupAmbientPixi(app);
+        }
+        setupVisualizer(app);
+        setupLyrics(app);
+        setupPlayer(app);
+        setupOutput(app);
+        setupEffects(app);
+        setupWebDav(app);
+        setupSidebar(app);
+        setupUI(app);
+        setupMusicStage(app);
+        window.setupMusicSkin?.(app);
+        window.MusicPrismSkin?.init?.(app);
+        window.MusicArchive?.init(app);
+        window.MusicPrismMirror?.init?.(app);
 
-    // --- Visualizer ---
-    const startVisualizerAnimation = () => {
-        const draw = () => {
-            if (isPlaying) {
-                animateLyrics();
+        // --- Handlers & Listeners ---
+        disposeEventListeners = setupEventListeners();
+        disposeElectronHandlers = setupElectronHandlers();
+        window.setupMusicLikes?.(app); // 「喜欢」：右键菜单那一项要包在上面的菜单入口外面
+        window.setupMusicGoto?.(app); // 右键「转到歌手 / 转到专辑」
+        window.setupMusicSleep?.(app); // 定时关闭（入口在底栏抽屉）
+        window.setupMusicStats?.(app); // 听歌记录（次数、上次播放、跳过），只存本机
+        window.setupMusicRadio?.(app); // 电台与自动续播：一组放完接着放相似的歌，右键「从这首开电台」
+        // 下面这些以前由 music-radio.js 在 setupMusicRadio 末尾顺带装上，顺序不变
+        const installLater = (name, lib, fn) => { try { window[lib]?.[fn]?.(app); } catch (e) { console.warn(`[Music] ${name} 没装上:`, e); } };
+        installLater('频谱检查', 'MusicSpectrum', 'setupMusicSpectrum'); // 右键「看频谱」
+        installLater('按设备记 EQ', 'MusicDeviceSound', 'setupMusicDeviceSound');
+        installLater('M3U 导入导出', 'MusicM3u', 'setupMusicM3u');
+        installLater('在文件夹中显示', 'MusicTrackFile', 'setupMusicTrackFile');
+        installLater('曲库文件夹', 'MusicFolders', 'setupMusicFolders');
+        installLater('EQ 预设', 'MusicEqPresets', 'setupMusicEqPresets');
+        installLater('声道', 'MusicChannels', 'setupMusicChannels'); // 新引擎才有
+        installLater('窗口标题', 'MusicWindowTitle', 'setupMusicWindowTitle');
+        installLater('撤销移除', 'MusicQueueUndo', 'setupMusicQueueUndo');
+        window.setupMusicLyricsAi?.(app); // 外语歌词没有翻译时用 VCP 的模型翻成中文
+        window.setupMusicSmart?.(app); // 智能歌单：检索框里的条件词（喜欢、没听过、次数>N……），存下来自己更新
+        window.setupMusicDesktopLyrics?.(app); // 桌面歌词：开着时把当前行送给桌面上的歌词条
+        app.setupWebDavHandlers();
+        app.setupMediaSessionHandlers();
+
+        // Initial values
+        app.initBackgroundLayers();
+        // 档案页盖住经典视图时跳过对隐藏画布的同步布局测量，切回经典视图时由 archive-view 重置尺寸
+        if (!app.isArchiveActive && app.visualizerCanvas) {
+            app.visualizerCanvas.width = app.visualizerCanvas.clientWidth;
+            app.visualizerCanvas.height = app.visualizerCanvas.clientHeight;
+            app.recreateParticles();
+        }
+        if (endpointPromise) applyAudioEngineEndpoint(await endpointPromise);
+        app.connectWebSocket();
+        if (!app.animationFrameId) app.startVisualizerAnimation();
+        app.updateModeButton();
+        if (themePromise) {
+            const theme = await themePromise;
+            if (theme) app.applyTheme(theme);
+        }
+        window.MusicIntroLib?.init(app);
+
+        if (typeof initMusicDock === 'function') initMusicDock(app);
+
+        app.phantomAudio.src = app.createSilentAudio();
+        app.wnpAdapter = new WebNowPlayingAdapter(app);
+
+        if (app.api?.getMusicPlaylist) {
+            let restoreQueueAfterSidebar = false;
+            const savedPlaylist = await playlistPromise;
+            if (savedPlaylist && savedPlaylist.length > 0) {
+                app.playlist = savedPlaylist;
+                app.renderPlaylist();
             }
 
-            // --- Bass Animation Logic ---
-            if (isPlaying && currentVisualizerData.length > 0 && albumArtWrapper) {
-                // 从低频段计算 Bass 能量
-                const bassBinCount = Math.floor(currentVisualizerData.length * 0.05); // 取前5%的频段
-                let bassEnergy = 0;
-                for (let i = 0; i < bassBinCount; i++) {
-                    bassEnergy += currentVisualizerData[i];
-                }
-                bassEnergy /= bassBinCount; // 平均能量
-
-                // 如果 Bass 能量超过阈值，则触发动画
-                if (bassEnergy > BASS_THRESHOLD && bassScale < BASS_BOOST) {
-                    bassScale = BASS_BOOST;
-                } else {
-                    // 动画效果逐渐衰减回原样
-                    bassScale = Math.max(1.0, bassScale * BASS_DECAY);
-                }
-
-                albumArtWrapper.style.transform = `scale(${bassScale})`;
+            // 检查是否有待播放请求（AI 点歌触发的新窗口）
+            const pendingPlayback = await pendingPromise;
+            const pendingTrack = pendingPlayback?.track || pendingPlayback;
+            if (pendingTrack && pendingTrack.path) {
+                console.log(
+                    '[Music] Found pending playback request from main process:',
+                    pendingTrack.title,
+                    pendingPlayback?.stageMode || 'regular'
+                );
+                // 引擎要把整首歌解码完才算加载好，可能要几秒。这里不等它：
+                // 侧栏、音效设置和“窗口就绪”信号都不该被第一首歌的解码挡住。
+                app.playRequestedTrack(pendingPlayback)
+                    .catch(error => console.error('[Music] Pending playback failed:', error));
+            } else if (app.playlist.length > 0) {
+                // 没有待播放曲目：回到上次听的那首和进度（找不到就第一首），不自动播放。
+                let initialIndex = 0;
+                const resume = app.sessionStartPoint?.();
+                if (resume) initialIndex = resume.index;
+                else try {
+                    const lastPath = app.normalizePathForCompare(localStorage.getItem('musicLastTrackPath'));
+                    const found = lastPath
+                        ? app.playlist.findIndex(t => app.normalizePathForCompare(t.path) === lastPath)
+                        : -1;
+                    if (found !== -1) initialIndex = found;
+                } catch (error) {}
+                app.loadTrack(initialIndex, false)
+                    .then(() => {
+                        // 加载期间用户没换歌，才跳回上次的进度
+                        const total = Number(app.lastKnownDuration) || 0;
+                        if (resume && resume.time > 1 && !(total > 0 && resume.time > total - 3)
+                            && app.currentTrackIndex === initialIndex && !app.playIntent) app.seekTo(resume.time);
+                    })
+                    .catch(error => console.error('[Music] Initial track load failed:', error));
+                restoreQueueAfterSidebar = !pendingTrack;
             }
-            // --- End Bass Animation Logic ---
 
-            if (targetVisualizerData.length === 0) {
-                visualizerCtx.clearRect(0, 0, visualizerCanvas.width, visualizerCanvas.height);
-                animationFrameId = requestAnimationFrame(draw);
+            await app.loadCustomPlaylists?.(customPlaylistsRawPromise);
+            app.renderSidebarContent('all');
+            // 侧栏初始化会清掉当前列表，所以上次的上下文和手动队列放在它之后恢复。
+            if (restoreQueueAfterSidebar) app.applySessionQueue?.();
+
+            const initialState = await initialStatePromise;
+            if (initialState?.state?.volume !== undefined) {
+                app.volumeSlider.value = initialState.state.volume;
+                app.updateVolumeSliderBackground(initialState.state.volume);
+            }
+            syncInitialSettings(initialState);
+            app.refreshAcousticSummary?.();
+        }
+        app.populateDeviceList(false);
+
+        // Signal that the renderer is ready to handle commands
+        if (app.api?.musicRendererReady) {
+            console.log('[Music] Sending "music-renderer-ready" signal to main process.');
+            app.api.musicRendererReady();
+        }
+        if (app.api?.windowReady) {
+            app.api.windowReady('music');
+        }
+        app.createEqBands();
+        app.populateEqPresets();
+    };
+
+    const setupEventListeners = () => {
+        const listenerDisposers = [];
+        const addManagedListener = (target, type, fn, opts) => {
+            target?.addEventListener?.(type, fn, opts);
+            listenerDisposers.push(() => target?.removeEventListener?.(type, fn, opts));
+        };
+        // 从资源管理器拖进来的文件：拦下默认动作，不然 Chromium 会跳去打开那个文件，整个播放器被换掉。
+        // 能拿到本地路径时（新 preload）把拖进来的歌和文件夹加进曲库；拿不到就只是拦下。
+        // 窗口里自己的拖拽（行拖到底栏入队）不带 Files，不受影响。
+        const isFileDrag = (event) => {
+            const types = event.dataTransfer?.types;
+            if (!types) return false;
+            if (typeof types.includes === 'function') return types.includes('Files');
+            if (typeof types.contains === 'function') return types.contains('Files');
+            for (let i = 0; i < types.length; i += 1) if (types[i] === 'Files') return true;
+            return false;
+        };
+        const canImport = () => typeof app.api?.getPathForFile === 'function' && typeof app.api?.addMusicPaths === 'function';
+        addManagedListener(document, 'dragover', (event) => {
+            if (!isFileDrag(event)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = canImport() ? 'copy' : 'none';
+        });
+        addManagedListener(document, 'drop', (event) => {
+            if (!isFileDrag(event)) return;
+            event.preventDefault();
+            if (!canImport()) return;
+            const paths = Array.from(event.dataTransfer.files || [])
+                .map((file) => { try { return app.api.getPathForFile(file); } catch (_) { return ''; } })
+                .filter(Boolean);
+            if (paths.length) app.api.addMusicPaths(paths)?.catch?.((error) => console.error('[Music] Adding dropped files failed:', error));
+        });
+
+        const formatCandidateDuration = (durationMs) => {
+            const seconds = Math.max(0, Math.round((durationMs || 0) / 1000));
+            return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+        };
+
+        const errText = (err, fallback) => (window.MusicErrorText ? window.MusicErrorText(err, fallback) : (err?.message || err || fallback));
+        const setLyricsFetchStatus = (message = '', type = '') => {
+            app.lyricsFetchStatus.textContent = message;
+            app.lyricsFetchStatus.className = `lyrics-fetch-status${type ? ` ${type}` : ''}`;
+        };
+
+        const closeLyricsFetchModal = () => {
+            app.lyricsFetchRequestToken++;
+            app.lyricsFetchModal.classList.remove('visible');
+            app.lyricsFetchTrackIndex = null;
+            app.selectedLyricsCandidateKey = null;
+        };
+
+        const renderLyricsCandidates = () => {
+            app.lyricsFetchResults.innerHTML = '';
+            if (app.lyricsFetchCandidates.length === 0) {
+                app.lyricsFetchResults.innerHTML = '<div class="music-modal-empty">没有找到可用歌词版本，可调整歌曲或歌手后重试</div>';
                 return;
             }
 
-            // 使用缓动公式更新当前数据
-            for (let i = 0; i < targetVisualizerData.length; i++) {
-                if (currentVisualizerData[i] === undefined) {
-                    currentVisualizerData[i] = 0;
-                }
-                currentVisualizerData[i] += (targetVisualizerData[i] - currentVisualizerData[i]) * easingFactor;
-            }
-
-            // 使用平滑后的当前数据进行绘制
-            drawVisualizer(currentVisualizerData);
-
-            // 更新和绘制粒子
-            // 更新和绘制粒子
-            // First, update all particle positions based on the spectrum
-            particles.forEach(p => {
-                // 找到粒子对应的频谱数据点
-                const positionRatio = p.x / visualizerCanvas.width;
-                const dataIndexFloat = positionRatio * (currentVisualizerData.length - 1);
-                const index1 = Math.floor(dataIndexFloat);
-                const index2 = Math.min(index1 + 1, currentVisualizerData.length - 1);
-
-                // Linear interpolation for smooth height transition between data points
-                const value1 = currentVisualizerData[index1] || 0;
-                const value2 = currentVisualizerData[index2] || 0;
-                const fraction = dataIndexFloat - index1;
-                const interpolatedValue = value1 + (value2 - value1) * fraction;
-
-                // 计算目标Y值，让粒子在频谱线上方一点
-                const spectrumY = visualizerCanvas.height - (interpolatedValue * visualizerCanvas.height * 1.2);
-                p.targetY = spectrumY - 6; // Keep particles a bit higher than the curve
-
-                p.update();
-            });
-
-            // Now, draw a smooth curve connecting the particles
-            if (particles.length > 1) {
-                visualizerCtx.beginPath();
-                visualizerCtx.moveTo(particles[0].x, particles[0].y);
-
-                // Draw segments to midpoints, which creates a smooth chain
-                for (let i = 0; i < particles.length - 2; i++) {
-                    const p1 = particles[i];
-                    const p2 = particles[i + 1];
-                    const xc = (p1.x + p2.x) / 2;
-                    const yc = (p1.y + p2.y) / 2;
-                    visualizerCtx.quadraticCurveTo(p1.x, p1.y, xc, yc);
-                }
-
-                // For the last segment, curve to the last point to make it smooth
-                const secondLast = particles[particles.length - 2];
-                const last = particles[particles.length - 1];
-                visualizerCtx.quadraticCurveTo(secondLast.x, secondLast.y, last.x, last.y);
-
-
-                const { r, g, b } = visualizerColor;
-                visualizerCtx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.85)`;
-                visualizerCtx.lineWidth = 1.5;
-                visualizerCtx.lineJoin = 'round';
-                visualizerCtx.lineCap = 'round';
-                visualizerCtx.stroke();
-            }
-
-            animationFrameId = requestAnimationFrame(draw);
-        };
-        draw();
-    };
-
-    const drawVisualizer = (data) => {
-        visualizerCtx.clearRect(0, 0, visualizerCanvas.width, visualizerCanvas.height);
-
-        const bufferLength = data.length;
-        if (bufferLength === 0) return;
-
-        const gradient = visualizerCtx.createLinearGradient(0, 0, 0, visualizerCanvas.height);
-        const { r, g, b } = visualizerColor;
-        gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.85)`);
-        gradient.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, 0.4)`);
-        gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.05)`);
-
-        visualizerCtx.fillStyle = gradient;
-        visualizerCtx.strokeStyle = gradient;
-        visualizerCtx.lineWidth = 2;
-
-        visualizerCtx.beginPath();
-        visualizerCtx.moveTo(0, visualizerCanvas.height);
-
-        const sliceWidth = visualizerCanvas.width / (bufferLength - 1);
-
-        // Helper to get a point's coordinates
-        const getPoint = (index) => {
-            const value = data[index] || 0;
-            const x = index * sliceWidth;
-            const y = visualizerCanvas.height - (value * visualizerCanvas.height * 1.2);
-            return [x, y];
-        };
-
-        for (let i = 0; i < bufferLength - 1; i++) {
-            const [x1, y1] = getPoint(i);
-            const [x2, y2] = getPoint(i + 1);
-
-            const [prev_x, prev_y] = i > 0 ? getPoint(i - 1) : [x1, y1];
-            const [next_x, next_y] = i < bufferLength - 2 ? getPoint(i + 2) : [x2, y2];
-
-            const tension = 0.5;
-            const cp1_x = x1 + (x2 - prev_x) / 6 * tension;
-            const cp1_y = y1 + (y2 - prev_y) / 6 * tension;
-            const cp2_x = x2 - (next_x - x1) / 6 * tension;
-            const cp2_y = y2 - (next_y - y1) / 6 * tension;
-
-            if (i === 0) {
-                visualizerCtx.lineTo(x1, y1);
-            }
-
-            visualizerCtx.bezierCurveTo(cp1_x, cp1_y, cp2_x, cp2_y, x2, y2);
-
-            // --- Particle Generation ---
-        }
-
-        visualizerCtx.lineTo(visualizerCanvas.width, visualizerCanvas.height);
-        visualizerCtx.closePath();
-        visualizerCtx.fill();
-    };
-
-    // --- Event Listeners ---
-    playPauseBtn.addEventListener('click', () => {
-        isPlaying ? pauseTrack() : playTrack();
-    });
-    prevBtn.addEventListener('click', prevTrack);
-    nextBtn.addEventListener('click', nextTrack);
-    // --- Progress Bar Drag Logic ---
-    let dragInProgress = false; // Use a different name to avoid conflict
-
-    const handleProgressUpdate = async (e, shouldSeek = false) => {
-        const rect = progressContainer.getBoundingClientRect();
-        // Ensure offsetX is within valid bounds
-        const offsetX = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
-        const width = rect.width;
-
-        const result = await window.electron.invoke('music-get-state');
-        if (result.status === 'success' && result.state.duration > 0) {
-            const duration = result.state.duration;
-            const newTime = (offsetX / width) * duration;
-
-            // Update UI immediately
-            progress.style.width = `${(newTime / duration) * 100}%`;
-            currentTimeEl.textContent = formatTime(newTime);
-
-            if (shouldSeek) {
-                await window.electron.invoke('music-seek', newTime);
-                // If still playing after drag, resume polling
-                if (isPlaying) {
-                    startStatePolling();
-                }
-            }
-        }
-    };
-
-    progressContainer.addEventListener('mousedown', (e) => {
-        dragInProgress = true;
-        stopStatePolling(); // Pause state polling during drag to prevent UI jumps
-        handleProgressUpdate(e);
-    });
-
-    window.addEventListener('mousemove', (e) => {
-        if (dragInProgress) {
-            handleProgressUpdate(e);
-        }
-    });
-
-    window.addEventListener('mouseup', (e) => {
-        if (dragInProgress) {
-            handleProgressUpdate(e, true); // Pass true to seek
-            // The click event will fire after mouseup, so we delay resetting the flag
-            setTimeout(() => {
-                dragInProgress = false;
-            }, 0);
-        }
-    });
-
-    progressContainer.addEventListener('click', (e) => {
-        // Only seek on click if not dragging
-        if (!dragInProgress) {
-            handleProgressUpdate(e, true);
-        }
-    });
-
-    const updateVolumeSliderBackground = (value) => {
-        const percentage = value * 100;
-        volumeSlider.style.backgroundSize = `${percentage}% 100%`;
-    };
-
-    // 音量控制暂时保持前端控制，因为它不影响HIFI解码
-    volumeSlider.addEventListener('input', async (e) => {
-        const newVolume = parseFloat(e.target.value);
-        updateVolumeSliderBackground(newVolume);
-        if (window.electron) {
-            await window.electron.invoke('music-set-volume', newVolume);
-        }
-    });
-    volumeBtn.addEventListener('click', () => {
-        // Mute toggle logic can be implemented here if needed
-        const isMuted = volumeSlider.value === '0';
-        const newVolume = isMuted ? (volumeBtn.dataset.lastVolume || 1) : 0;
-
-        if (!isMuted) {
-            volumeBtn.dataset.lastVolume = volumeSlider.value;
-        }
-
-        volumeSlider.value = newVolume;
-        // Manually trigger the input event to send the new volume to the engine
-        volumeSlider.dispatchEvent(new Event('input'));
-    });
-
-    modeBtn.addEventListener('click', () => {
-        currentPlayMode = (currentPlayMode + 1) % playModes.length;
-        // Reset shuffle queue when switching to shuffle mode to ensure a fresh sequence
-        if (playModes[currentPlayMode] === 'shuffle') {
-            shuffleQueue = [];
-        }
-        updateModeButton();
-        if (wnpAdapter) wnpAdapter.sendUpdate();
-    });
-
-    const updateModeButton = () => {
-        modeBtn.className = 'control-btn icon-btn'; // Reset classes
-        const currentMode = playModes[currentPlayMode];
-        modeBtn.classList.add(currentMode);
-        if (currentMode !== 'repeat') {
-            modeBtn.classList.add('active');
-        }
-    };
-
-    playlistEl.addEventListener('click', (e) => {
-        if (e.target.tagName === 'LI') {
-            const index = parseInt(e.target.dataset.index, 10);
-            // Reset shuffle queue on manual selection to start a new sequence from this song
-            shuffleQueue = [];
-            loadTrack(index);
-        }
-    });
-
-    searchInput.addEventListener('input', (e) => {
-        const searchTerm = e.target.value.toLowerCase();
-        const filteredPlaylist = playlist.filter(track =>
-            (track.title || '').toLowerCase().includes(searchTerm) ||
-            (track.artist || '').toLowerCase().includes(searchTerm) ||
-            (track.album || '').toLowerCase().includes(searchTerm)
-        );
-        renderPlaylist(filteredPlaylist);
-    });
-
-    window.addEventListener('resize', () => {
-        visualizerCanvas.width = visualizerCanvas.clientWidth;
-        visualizerCanvas.height = visualizerCanvas.clientHeight;
-        recreateParticles(); // Re-distribute particles on resize
-    });
-
-    shareBtn.addEventListener('click', () => {
-        if (!playlist || playlist.length === 0 || !playlist[currentTrackIndex]) return;
-        const track = playlist[currentTrackIndex];
-        if (track.path && window.electron) {
-            window.electron.send('share-file-to-main', track.path);
-        }
-    });
-
-    // --- Custom Title Bar Listeners ---
-    minimizeBtn.addEventListener('click', () => {
-        if (window.electronAPI) window.electronAPI.minimizeWindow();
-    });
-
-    maximizeBtn.addEventListener('click', () => {
-        if (window.electronAPI) window.electronAPI.maximizeWindow();
-    });
-
-    closeBtn.addEventListener('click', () => {
-        window.close();
-    });
-
-    // --- WASAPI and Device Control ---
-    const populateDeviceList = async (forceRefresh = false) => {
-        if (!window.electron) return;
-        try {
-            const result = await window.electron.invoke('music-get-devices', { refresh: forceRefresh });
-            if (result.status === 'success' && result.devices) {
-                deviceSelect.innerHTML = ''; // Clear existing options
-
-                // Add default device option
-                const defaultOption = document.createElement('option');
-                defaultOption.value = 'default';
-                defaultOption.textContent = '默认设备';
-                deviceSelect.appendChild(defaultOption);
-
-                // Add Preferred devices (WASAPI or Core Audio)
-                const preferredDevices = result.devices.preferred || [];
-                const preferredName = result.devices.preferred_name || '推荐设备';
-
-                if (preferredDevices.length > 0) {
-                    const preferredGroup = document.createElement('optgroup');
-                    preferredGroup.label = preferredName;
-                    preferredDevices.forEach(device => {
-                        const option = document.createElement('option');
-                        option.value = device.id;
-                        option.textContent = device.name;
-                        preferredGroup.appendChild(option);
-                    });
-                    deviceSelect.appendChild(preferredGroup);
-                }
-
-                // Add Other devices
-                const otherDevices = result.devices.other || [];
-                if (otherDevices.length > 0) {
-                    const otherGroup = document.createElement('optgroup');
-                    otherGroup.label = '其他设备';
-                    otherDevices.forEach(device => {
-                        const option = document.createElement('option');
-                        option.value = device.id;
-                        option.textContent = device.name;
-                        otherGroup.appendChild(option);
-                    });
-                    deviceSelect.appendChild(otherGroup);
-                }
-            } else {
-                console.error("Failed to get audio devices:", result.message);
-            }
-        } catch (error) {
-            console.error("Error populating device list:", error);
-        }
-    };
-
-    const configureOutput = async () => {
-        if (!window.electron) return;
-
-        const selectedDeviceId = deviceSelect.value === 'default' ? null : parseInt(deviceSelect.value, 10);
-        const useExclusive = wasapiSwitch.checked;
-
-        // Prevent re-configuration if nothing changed
-        if (selectedDeviceId === currentDeviceId && useExclusive === useWasapiExclusive) {
-            return;
-        }
-
-        console.log(`Configuring output: Device ID=${selectedDeviceId}, Exclusive=${useExclusive}`);
-
-        // 禁用选择框防止重复触发
-        deviceSelect.disabled = true;
-        wasapiSwitch.disabled = true;
-
-        try {
-            currentDeviceId = selectedDeviceId;
-            useWasapiExclusive = useExclusive;
-
-            await window.electron.invoke('music-configure-output', {
-                device_id: currentDeviceId,
-                exclusive: useWasapiExclusive
-            });
-
-            // 切换后重新获取设备列表，以更新“(系统默认)”标记
-            await populateDeviceList(false);
-            deviceSelect.value = currentDeviceId === null ? 'default' : currentDeviceId;
-        } catch (error) {
-            console.error("Error configuring output:", error);
-        } finally {
-            deviceSelect.disabled = false;
-            wasapiSwitch.disabled = false;
-        }
-    };
-
-    deviceSelect.addEventListener('change', configureOutput);
-    wasapiSwitch.addEventListener('change', configureOutput);
-
-    // --- Upsampling Control ---
-    const configureUpsampling = async () => {
-        if (!window.electron) return;
-        const selectedRate = parseInt(upsamplingSelect.value, 10);
-
-        if (selectedRate === targetUpsamplingRate) {
-            return;
-        }
-
-        targetUpsamplingRate = selectedRate;
-
-        console.log(`Configuring upsampling: Target Rate=${targetUpsamplingRate}`);
-        await window.electron.invoke('music-configure-upsampling', {
-            target_samplerate: targetUpsamplingRate > 0 ? targetUpsamplingRate : null
-        });
-    };
-
-    upsamplingSelect.addEventListener('change', configureUpsampling);
-
-    // --- EQ Control ---
-    const populateEqPresets = () => {
-        const presetNames = {
-            'balance': '平衡',
-            'classical': '古典',
-            'pop': '流行',
-            'rock': '摇滚',
-            'electronic': '电子',
-            'acg_vocal': '萌系ACG'
-        };
-        for (const preset in eqPresets) {
-            const option = document.createElement('option');
-            option.value = preset;
-            option.textContent = presetNames[preset] || preset;
-            eqPresetSelect.appendChild(option);
-        }
-    };
-
-    const applyEqPreset = (presetName) => {
-        const preset = eqPresets[presetName];
-        if (!preset) return;
-
-        for (const band in preset) {
-            const slider = document.getElementById(`eq-${band}`);
-            if (slider) {
-                slider.value = preset[band];
-            }
-        }
-        sendEqSettings();
-    };
-
-    const createEqBands = () => {
-        eqBandsContainer.innerHTML = '';
-        for (const band in eqBands) {
-            const bandContainer = document.createElement('div');
-            bandContainer.className = 'eq-band';
-
-            const label = document.createElement('label');
-            label.setAttribute('for', `eq-${band}`);
-            label.textContent = band;
-
-            const slider = document.createElement('input');
-            slider.type = 'range';
-            slider.id = `eq-${band}`;
-            slider.min = -15;
-            slider.max = 15;
-            slider.step = 1;
-            slider.value = eqBands[band];
-
-            slider.addEventListener('input', () => sendEqSettings());
-
-            bandContainer.appendChild(label);
-            bandContainer.appendChild(slider);
-            eqBandsContainer.appendChild(bandContainer);
-        }
-    };
-
-    const sendEqSettings = async () => {
-        if (!window.electron) return;
-
-        const newBands = {};
-        for (const band in eqBands) {
-            const slider = document.getElementById(`eq-${band}`);
-            newBands[band] = parseInt(slider.value, 10);
-        }
-
-        eqEnabled = eqSwitch.checked;
-
-        await window.electron.invoke('music-set-eq', {
-            bands: newBands,
-            enabled: eqEnabled
-        });
-    };
-
-    eqSwitch.addEventListener('change', () => {
-        eqSection.classList.toggle('expanded', eqSwitch.checked);
-        sendEqSettings();
-    });
-
-    eqTypeSelect.addEventListener('change', async () => {
-        if (!window.electron) return;
-        const result = await window.electron.invoke('music-set-eq-type', { type: eqTypeSelect.value });
-        if (result.status === 'success') {
-            updateUIWithState(result.state);
-        }
-    });
-
-    const updateOptimizations = async () => {
-        if (!window.electron) return;
-        await window.electron.invoke('music-configure-optimizations', {
-            dither_enabled: ditherSwitch.checked,
-            replaygain_enabled: replaygainSwitch.checked
-        });
-    };
-
-    ditherSwitch.addEventListener('change', updateOptimizations);
-    replaygainSwitch.addEventListener('change', updateOptimizations);
-
-    eqPresetSelect.addEventListener('change', (e) => {
-        applyEqPreset(e.target.value);
-    });
-
-    // --- Electron IPC and Initialization ---
-    const setupElectronHandlers = () => {
-        if (!window.electron) return;
-
-        addFolderBtn.addEventListener('click', () => {
-            loadingIndicator.style.display = 'flex';
-            scanProgressContainer.style.display = 'none';
-            scanProgressBar.style.width = '0%';
-            scanProgressLabel.textContent = '';
-            window.electron.send('open-music-folder');
-        });
-
-        let totalFilesToScan = 0, filesScanned = 0;
-        window.electron.on('scan-started', ({ total }) => {
-            totalFilesToScan = total;
-            filesScanned = 0;
-            scanProgressContainer.style.display = 'block';
-            scanProgressLabel.textContent = `0 / ${totalFilesToScan}`;
-        });
-
-        window.electron.on('scan-progress', () => {
-            filesScanned++;
-            const percentage = totalFilesToScan > 0 ? (filesScanned / totalFilesToScan) * 100 : 0;
-            scanProgressBar.style.width = `${percentage}%`;
-            scanProgressLabel.textContent = `${filesScanned} / ${totalFilesToScan}`;
-        });
-
-        window.electron.on('scan-finished', (newlyScannedFiles) => {
-            loadingIndicator.style.display = 'none';
-            // Only update playlist if new files were actually scanned.
-            // This prevents clearing the list if the user cancels the folder selection.
-            if (newlyScannedFiles && newlyScannedFiles.length > 0) {
-                playlist = newlyScannedFiles;
-                renderPlaylist();
-                window.electron.send('save-music-playlist', playlist);
-                if (playlist.length > 0) {
-                    loadTrack(0, false); // Load first track but don't play
-                }
-            }
-            // If newlyScannedFiles is empty or null, do nothing, preserving the old playlist.
-        });
-
-        // Listen for errors from the main process (e.g., engine connection failed)
-        window.electron.on('audio-engine-error', ({ message }) => {
-            console.error("Received error from main process:", message);
-            // You can display this error to the user, e.g., in a toast notification
-        });
-
-        // Listen for track changes from the main process (e.g., from AI control)
-        window.electron.on('music-set-track', (track) => {
-            if (!playlist.some(t => t.path === track.path)) {
-                playlist.unshift(track); // Add to playlist if not already there
-            }
-            const trackIndex = playlist.findIndex(t => t.path === track.path);
-            if (trackIndex !== -1) {
-                shuffleQueue = []; // Reset shuffle on external track change
-                loadTrack(trackIndex, true); // Load and play the track
-            }
-        });
-    };
-
-    const renderPlaylist = (filteredPlaylist) => {
-        const songsToRender = filteredPlaylist || playlist;
-        playlistEl.innerHTML = '';
-        const fragment = document.createDocumentFragment();
-        songsToRender.forEach((track) => {
-            const li = document.createElement('li');
-            li.textContent = track.title || '未知标题';
-            const originalIndex = playlist.indexOf(track);
-            li.dataset.index = originalIndex;
-            if (originalIndex === currentTrackIndex) {
-                li.classList.add('active');
-            }
-            fragment.appendChild(li);
-        });
-        playlistEl.appendChild(fragment);
-    };
-
-    // --- Lyrics Handling ---
-    const fetchAndDisplayLyrics = async (artist, title) => {
-        resetLyrics();
-        if (!window.electron) return;
-
-        const lrcContent = await window.electron.invoke('music-get-lyrics', { artist, title });
-
-        if (lrcContent) {
-            currentLyrics = parseLrc(lrcContent);
-            renderLyrics();
-        } else {
-            // If no local lyrics, try fetching from network
-            lyricsList.innerHTML = '<li class="no-lyrics">正在网络上搜索歌词...</li>';
-            try {
-                const fetchedLrc = await window.electron.invoke('music-fetch-lyrics', { artist, title });
-                if (fetchedLrc) {
-                    currentLyrics = parseLrc(fetchedLrc);
-                    renderLyrics();
-                } else {
-                    lyricsList.innerHTML = '<li class="no-lyrics">暂无歌词</li>';
-                }
-            } catch (error) {
-                console.error('Failed to fetch lyrics from network:', error);
-                lyricsList.innerHTML = '<li class="no-lyrics">歌词获取失败</li>';
-            }
-        }
-    };
-
-    const parseLrc = (lrcContent) => {
-        const lyricsMap = new Map();
-        const lines = lrcContent.split('\n');
-        const timeRegex = /\[(\d{2}):(\d{2})[.:](\d{2,3})\]/g;
-
-        for (const line of lines) {
-            const trimmedLine = line.trim();
-            if (!trimmedLine) continue;
-
-            const text = trimmedLine.replace(timeRegex, '').trim();
-            if (text) {
-                let match;
-                timeRegex.lastIndex = 0;
-                while ((match = timeRegex.exec(trimmedLine)) !== null) {
-                    const minutes = parseInt(match[1], 10);
-                    const seconds = parseInt(match[2], 10);
-                    const milliseconds = parseInt(match[3].padEnd(3, '0'), 10);
-                    const time = (minutes * 60 + seconds + milliseconds / 1000) * lyricSpeedFactor + lyricOffset;
-
-                    const timeKey = time.toFixed(4); // Use fixed precision for map key
-
-                    if (lyricsMap.has(timeKey)) {
-                        // This is likely the translation, append it.
-                        // This simple logic assumes original text comes before translation for the same timestamp.
-                        if (!lyricsMap.get(timeKey).translation) {
-                            lyricsMap.get(timeKey).translation = text;
-                        }
-                    } else {
-                        // This is the original lyric
-                        lyricsMap.set(timeKey, { time, original: text, translation: '' });
-                    }
-                }
-            }
-        }
-
-        return Array.from(lyricsMap.values()).sort((a, b) => a.time - b.time);
-    };
-
-    const renderLyrics = () => {
-        lyricsList.innerHTML = '';
-        const fragment = document.createDocumentFragment();
-        currentLyrics.forEach((line, index) => {
-            const li = document.createElement('li');
-
-            const originalSpan = document.createElement('span');
-            originalSpan.textContent = line.original;
-            originalSpan.className = 'lyric-original';
-            li.appendChild(originalSpan);
-
-            if (line.translation) {
-                const translationSpan = document.createElement('span');
-                translationSpan.textContent = line.translation;
-                translationSpan.className = 'lyric-translation';
-                li.appendChild(translationSpan);
-            }
-
-            li.dataset.index = index;
-            fragment.appendChild(li);
-        });
-        lyricsList.appendChild(fragment);
-    };
-
-    const animateLyrics = () => {
-        if (currentLyrics.length === 0 || !isPlaying) return;
-
-        // Re-introduce client-side time estimation for smooth scrolling, anchored by backend state.
-        const elapsedTime = (Date.now() - lastStateUpdateTime) / 1000;
-        const estimatedTime = lastKnownCurrentTime + elapsedTime;
-
-        let newLyricIndex = -1;
-        for (let i = 0; i < currentLyrics.length; i++) {
-            if (estimatedTime >= currentLyrics[i].time) {
-                newLyricIndex = i;
-            } else {
-                break;
-            }
-        }
-
-        if (newLyricIndex !== currentLyricIndex) {
-            currentLyricIndex = newLyricIndex;
-        }
-
-        // Update visual styles (like opacity) on every frame for smoothness.
-        const allLi = lyricsList.querySelectorAll('li');
-        allLi.forEach((li, index) => {
-            const distance = Math.abs(index - currentLyricIndex);
-
-            if (index === currentLyricIndex) {
-                li.classList.add('active');
-                li.style.opacity = 1;
-            } else {
-                li.classList.remove('active');
-                li.style.opacity = Math.max(0.1, 1 - distance * 0.22).toFixed(2);
-            }
-        });
-
-        // Smooth scrolling logic
-        if (currentLyricIndex > -1) {
-            const currentLine = currentLyrics[currentLyricIndex];
-            const nextLine = currentLyrics[currentLyricIndex + 1];
-
-            const currentLineLi = lyricsList.querySelector(`li[data-index='${currentLyricIndex}']`);
-            if (!currentLineLi) return;
-
-            let progress = 0;
-            if (nextLine) {
-                const timeIntoLine = estimatedTime - currentLine.time;
-                const lineDuration = nextLine.time - currentLine.time;
-                if (lineDuration > 0) {
-                    progress = Math.max(0, Math.min(1, timeIntoLine / lineDuration));
-                }
-            }
-
-            const nextLineLi = nextLine ? lyricsList.querySelector(`li[data-index='${currentLyricIndex + 1}']`) : null;
-            const currentOffset = currentLineLi.offsetTop;
-            const nextOffset = nextLineLi ? nextLineLi.offsetTop : currentOffset;
-
-            const interpolatedOffset = currentOffset + (nextOffset - currentOffset) * progress;
-
-            const goldenRatioPoint = lyricsContainer.clientHeight * 0.382;
-            const scrollOffset = interpolatedOffset - goldenRatioPoint + (currentLineLi.clientHeight / 2);
-
-            lyricsList.style.transform = `translateY(-${scrollOffset}px)`;
-        }
-    };
-
-    const resetLyrics = () => {
-        currentLyrics = [];
-        currentLyricIndex = -1;
-        lyricsList.innerHTML = '<li class="no-lyrics">加载歌词中...</li>';
-        lyricsList.style.transform = 'translateY(0px)';
-    };
-
-    // --- Theme Handling ---
-    const applyTheme = (theme) => {
-        currentTheme = theme;
-        document.body.classList.toggle('light-theme', theme === 'light');
-        // Use requestAnimationFrame to wait for the styles to be applied
-        requestAnimationFrame(() => {
-            // A second frame might be needed for variables to be fully available
-            requestAnimationFrame(() => {
-                const highlightColor = getComputedStyle(document.body).getPropertyValue('--music-highlight');
-                const rgbColor = hexToRgb(highlightColor);
-                if (rgbColor) {
-                    visualizerColor = rgbColor;
-                }
-                // Also re-apply volume slider background as it depends on a theme variable
-                updateVolumeSliderBackground(volumeSlider.value);
-            });
-        });
-        const currentArt = albumArt.style.backgroundImage;
-        if (!currentArt || currentArt.includes('musicdark.jpeg') || currentArt.includes('musiclight.jpeg')) {
-            const defaultArtUrl = `url('../assets/${theme === 'light' ? 'musiclight.jpeg' : 'musicdark.jpeg'}')`;
-            albumArt.style.backgroundImage = defaultArtUrl;
-            updateBlurredBackground(defaultArtUrl);
-        }
-    };
-
-    const initializeTheme = async () => {
-        if (window.electronAPI) {
-            // Use the new robust theme listener
-            window.electronAPI.onThemeUpdated(applyTheme);
-            try {
-                const theme = await window.electronAPI.getCurrentTheme();
-                applyTheme(theme || 'dark');
-            } catch (error) {
-                console.error('Failed to initialize theme:', error);
-                applyTheme('dark');
-            }
-        } else {
-            applyTheme('dark'); // Fallback for non-electron env
-        }
-    };
-
-    // --- Phantom Audio Generation ---
-    const createSilentAudio = () => {
-        const context = new (window.AudioContext || window.webkitAudioContext)();
-        const sampleRate = 44100;
-        const duration = 60; // 60秒足够，且不会导致启动卡顿
-        const frameCount = sampleRate * duration;
-        const buffer = context.createBuffer(1, frameCount, sampleRate);
-        // The buffer is already filled with zeros (silence)
-
-        // Convert buffer to WAV
-        const getWav = (buffer) => {
-            const numChannels = buffer.numberOfChannels;
-            const sampleRate = buffer.sampleRate;
-            const format = 1; // PCM
-            const bitDepth = 16;
-            const blockAlign = numChannels * bitDepth / 8;
-            const byteRate = sampleRate * blockAlign;
-            const dataSize = buffer.length * numChannels * bitDepth / 8;
-            const bufferSize = 44 + dataSize;
-
-            const view = new DataView(new ArrayBuffer(bufferSize));
-            let offset = 0;
-
-            const writeString = (str) => {
-                for (let i = 0; i < str.length; i++) {
-                    view.setUint8(offset++, str.charCodeAt(i));
-                }
-            };
-
-            writeString('RIFF');
-            view.setUint32(offset, 36 + dataSize, true); offset += 4;
-            writeString('WAVE');
-            writeString('fmt ');
-            view.setUint32(offset, 16, true); offset += 4;
-            view.setUint16(offset, format, true); offset += 2;
-            view.setUint16(offset, numChannels, true); offset += 2;
-            view.setUint32(offset, sampleRate, true); offset += 4;
-            view.setUint32(offset, byteRate, true); offset += 4;
-            view.setUint16(offset, blockAlign, true); offset += 2;
-            view.setUint16(offset, bitDepth, true); offset += 2;
-            writeString('data');
-            view.setUint32(offset, dataSize, true); offset += 4;
-
-            const pcm = new Int16Array(buffer.length);
-            // Buffer is already silent, no need to loop and fill from channelData
-            for (let i = 0; i < pcm.length; i++, offset += 2) {
-                view.setInt16(offset, pcm[i], true);
-            }
-
-            return view.buffer;
-        };
-
-        const wavBuffer = getWav(buffer);
-        const blob = new Blob([wavBuffer], { type: 'audio/wav' });
-        return URL.createObjectURL(blob);
-    };
-
-    // ===== SIDEBAR FUNCTIONALITY =====
-
-    // --- Custom Playlist Persistence ---
-    const loadCustomPlaylists = async () => {
-        if (window.electron) {
-            customPlaylists = await window.electron.invoke('get-custom-playlists') || [];
-        }
-    };
-
-    const saveCustomPlaylists = () => {
-        if (window.electron) {
-            window.electron.send('save-custom-playlists', customPlaylists);
-        }
-    };
-
-    // --- Grouping Functions ---
-    const getAlbumGroups = () => {
-        const albums = {};
-        playlist.forEach(track => {
-            const albumName = track.album || '未知专辑';
-            if (!albums[albumName]) {
-                albums[albumName] = { name: albumName, art: track.albumArt, tracks: [] };
-            }
-            albums[albumName].tracks.push(track);
-        });
-        return Object.values(albums).sort((a, b) => b.tracks.length - a.tracks.length);
-    };
-
-    const getArtistGroups = () => {
-        const artists = {};
-        playlist.forEach(track => {
-            const artistName = track.artist || '未知艺术家';
-            if (!artists[artistName]) {
-                artists[artistName] = { name: artistName, art: track.albumArt, tracks: [] };
-            }
-            artists[artistName].tracks.push(track);
-        });
-        return Object.values(artists).sort((a, b) => b.tracks.length - a.tracks.length);
-    };
-
-    // --- Sidebar Rendering ---
-    const renderSidebarContent = (view) => {
-        currentSidebarView = view;
-        sidebarFooter.style.display = view === 'playlists' ? 'block' : 'none';
-
-        if (view === 'all') {
-            filteredPlaylistSource = null;
-            currentFilteredTracks = null;
-            sidebarContent.innerHTML = `
-                <div class="sidebar-stats">
-                    <span class="stat-number">${playlist.length}</span>
-                    首歌曲
-                </div>
-            `;
-            renderPlaylist();
-        } else if (view === 'albums') {
-            const albums = getAlbumGroups();
-            sidebarContent.innerHTML = '';
-            albums.forEach(album => {
-                const div = document.createElement('div');
-                div.className = 'category-item';
-                div.innerHTML = `
-                    <div class="cover" style="${album.art ? `background-image: url('file://${album.art.replace(/\\/g, '/')}')` : ''}"></div>
-                    <div class="info">
-                        <div class="name">${album.name}</div>
-                        <div class="count">${album.tracks.length} 首</div>
-                    </div>
-                `;
-                div.addEventListener('click', () => {
-                    filteredPlaylistSource = { type: 'album', name: album.name };
-                    currentFilteredTracks = album.tracks;
-                    renderPlaylist(album.tracks);
-                    document.querySelectorAll('.category-item').forEach(el => el.classList.remove('active'));
-                    div.classList.add('active');
-                });
-                sidebarContent.appendChild(div);
-            });
-        } else if (view === 'artists') {
-            const artists = getArtistGroups();
-            sidebarContent.innerHTML = '';
-            artists.forEach(artist => {
-                const div = document.createElement('div');
-                div.className = 'category-item';
-                div.innerHTML = `
-                    <div class="cover artist-avatar" style="${artist.art ? `background-image: url('file://${artist.art.replace(/\\/g, '/')}')` : ''}"></div>
-                    <div class="info">
-                        <div class="name">${artist.name}</div>
-                        <div class="count">${artist.tracks.length} 首</div>
-                    </div>
-                `;
-                div.addEventListener('click', () => {
-                    filteredPlaylistSource = { type: 'artist', name: artist.name };
-                    currentFilteredTracks = artist.tracks;
-                    renderPlaylist(artist.tracks);
-                    document.querySelectorAll('.category-item').forEach(el => el.classList.remove('active'));
-                    div.classList.add('active');
-                });
-                sidebarContent.appendChild(div);
-            });
-        } else if (view === 'playlists') {
-            sidebarContent.innerHTML = '';
-            customPlaylists.forEach(pl => {
-                const div = document.createElement('div');
-                div.className = 'category-item';
-                div.innerHTML = `
-                    <div class="cover" style="display:flex;align-items:center;justify-content:center;font-size:1.2em;">📁</div>
-                    <div class="info">
-                        <div class="name">${pl.name}</div>
-                        <div class="count">${pl.tracks.length} 首</div>
-                    </div>
-                    <button class="edit-btn" title="编辑歌单">✎</button>
-                    <button class="delete-btn" title="删除歌单">✕</button>
-                `;
-                div.querySelector('.edit-btn').addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    openPlaylistEditModal(pl.id);
-                });
-                div.querySelector('.delete-btn').addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    if (confirm(`确定删除歌单 "${pl.name}" 吗？`)) {
-                        customPlaylists = customPlaylists.filter(p => p.id !== pl.id);
-                        saveCustomPlaylists();
-                        renderSidebarContent('playlists');
-                    }
-                });
-                div.addEventListener('click', () => {
-                    filteredPlaylistSource = { type: 'playlist', name: pl.name, id: pl.id };
-                    const tracks = pl.tracks.map(path => playlist.find(t => t.path === path)).filter(Boolean);
-                    currentFilteredTracks = tracks;
-                    renderPlaylist(tracks);
-                    document.querySelectorAll('.category-item').forEach(el => el.classList.remove('active'));
-                    div.classList.add('active');
-                });
-                sidebarContent.appendChild(div);
-            });
-            if (customPlaylists.length === 0) {
-                sidebarContent.innerHTML = '<div class="sidebar-stats">暂无歌单<br>点击下方按钮创建</div>';
-            }
-        }
-    };
-
-    // --- Sidebar Tab Events ---
-    const setupSidebarTabs = () => {
-        sidebarTabs.forEach(tab => {
-            tab.addEventListener('click', () => {
-                sidebarTabs.forEach(t => t.classList.remove('active'));
-                tab.classList.add('active');
-                renderSidebarContent(tab.dataset.view);
-            });
-        });
-    };
-
-    // --- Dialog Functions ---
-    const showPlaylistDialog = (callback) => {
-        pendingAddToPlaylist = callback;
-        playlistNameInput.value = '';
-        playlistDialog.classList.add('visible');
-        playlistNameInput.focus();
-    };
-
-    const hidePlaylistDialog = () => {
-        playlistDialog.classList.remove('visible');
-        pendingAddToPlaylist = null;
-    };
-
-    const createNewPlaylist = (name) => {
-        const newPlaylist = { id: Date.now(), name, tracks: [] };
-        customPlaylists.push(newPlaylist);
-        saveCustomPlaylists();
-        return newPlaylist;
-    };
-
-    // --- Context Menu Functions ---
-    const showContextMenu = (x, y) => {
-        // Update submenu with playlists
-        updatePlaylistSubmenu();
-
-        // Position menu
-        contextMenu.style.left = `${x}px`;
-        contextMenu.style.top = `${y}px`;
-        contextMenu.classList.add('visible');
-
-        // Adjust if off screen
-        requestAnimationFrame(() => {
-            const rect = contextMenu.getBoundingClientRect();
-            if (rect.right > window.innerWidth) {
-                contextMenu.style.left = `${window.innerWidth - rect.width - 10}px`;
-            }
-            if (rect.bottom > window.innerHeight) {
-                contextMenu.style.top = `${window.innerHeight - rect.height - 10}px`;
-            }
-        });
-    };
-
-    const hideContextMenu = () => {
-        contextMenu.classList.remove('visible');
-    };
-
-    const updatePlaylistSubmenu = () => {
-        if (customPlaylists.length === 0) {
-            playlistSubmenu.innerHTML = '<div class="submenu-empty">暂无歌单</div>';
-        } else {
-            playlistSubmenu.innerHTML = '';
-            customPlaylists.forEach(pl => {
+            const fragment = document.createDocumentFragment();
+            app.lyricsFetchCandidates.forEach(candidate => {
                 const item = document.createElement('div');
-                item.className = 'submenu-item';
-                item.textContent = pl.name;
-                item.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    addSelectedTracksToPlaylist(pl.id);
-                    hideContextMenu();
+                item.className = `lyrics-candidate${candidate.candidateKey === app.selectedLyricsCandidateKey ? ' selected' : ''}`;
+                item.dataset.candidateKey = candidate.candidateKey;
+                item.tabIndex = 0;
+                item.setAttribute('role', 'radio');
+                item.setAttribute('aria-checked', String(candidate.candidateKey === app.selectedLyricsCandidateKey));
+
+                const radio = document.createElement('span');
+                radio.className = 'lyrics-candidate-radio';
+                radio.setAttribute('aria-hidden', 'true');
+
+                const main = document.createElement('div');
+                main.className = 'lyrics-candidate-main';
+
+                const heading = document.createElement('div');
+                heading.className = 'lyrics-candidate-heading';
+
+                const source = document.createElement('span');
+                source.className = 'lyrics-source-badge';
+                source.textContent = candidate.sourceLabel || candidate.source;
+
+                const title = document.createElement('span');
+                title.className = 'lyrics-candidate-title';
+                title.textContent = `${candidate.title || '未知歌曲'} · ${candidate.artist || '未知歌手'}`;
+
+                const timing = document.createElement('span');
+                timing.className = `lyrics-feature-badge ${candidate.isWordByWord ? 'word' : ''}`;
+                timing.textContent = candidate.isWordByWord ? '流式逐字符' : '普通逐行';
+
+                heading.append(source, title, timing);
+                if (candidate.hasTranslation) {
+                    const translation = document.createElement('span');
+                    translation.className = 'lyrics-feature-badge translation';
+                    translation.textContent = '翻译';
+                    heading.appendChild(translation);
+                }
+                if (candidate.hasRomanization) {
+                    const romanization = document.createElement('span');
+                    romanization.className = 'lyrics-feature-badge';
+                    romanization.textContent = '罗马音';
+                    heading.appendChild(romanization);
+                }
+
+                const meta = document.createElement('div');
+                meta.className = 'lyrics-candidate-meta';
+                meta.textContent = `${candidate.album || '未知专辑'} · ${formatCandidateDuration(candidate.durationMs)} · ${candidate.lineCount} 行`;
+
+                const preview = document.createElement('div');
+                preview.className = 'lyrics-candidate-preview';
+                preview.textContent = candidate.preview || '无可用预览';
+
+                const score = document.createElement('div');
+                score.className = 'lyrics-candidate-score';
+                score.textContent = `${candidate.matchScore}% 匹配`;
+
+                main.append(heading, meta, preview);
+                item.append(radio, main, score);
+
+                const selectCandidate = () => {
+                    app.selectedLyricsCandidateKey = candidate.candidateKey;
+                    app.lyricsFetchSelection.textContent = `已选择：${candidate.sourceLabel} · ${candidate.isWordByWord ? '流式逐字符' : '普通逐行'}`;
+                    app.lyricsFetchApply.disabled = false;
+                    // 原地切换选中态，保住键盘焦点，不销毁重建整张候选列表
+                    for (const row of app.lyricsFetchResults.children) {
+                        const on = row.dataset.candidateKey === candidate.candidateKey;
+                        row.classList.toggle('selected', on);
+                        row.setAttribute('aria-checked', String(on));
+                    }
+                };
+                item.onclick = selectCandidate;
+                item.onkeydown = (event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        selectCandidate();
+                    }
+                };
+                fragment.appendChild(item);
+            });
+            app.lyricsFetchResults.appendChild(fragment);
+        };
+
+        const searchLyricsCandidates = async () => {
+            const track = app.playlist[app.lyricsFetchTrackIndex];
+            const title = app.lyricsFetchTitle.value.trim();
+            const artist = app.lyricsFetchArtist.value.trim();
+            if (!track || !title) {
+                setLyricsFetchStatus('请输入歌曲标题', 'error');
+                return;
+            }
+            if (!app.api?.searchMusicLyricsCandidates) {
+                setLyricsFetchStatus('当前版本未提供多源歌词接口', 'error');
+                return;
+            }
+
+            const requestToken = ++app.lyricsFetchRequestToken;
+            app.lyricsFetchSearchBtn.disabled = true;
+            app.lyricsFetchApply.disabled = true;
+            app.selectedLyricsCandidateKey = null;
+            app.lyricsFetchCandidates = [];
+            app.lyricsFetchSelection.textContent = '尚未选择歌词版本';
+            app.lyricsFetchResults.innerHTML = '<div class="music-modal-empty"><div class="spinner"></div><div>正在并行搜索并检测歌词格式...</div></div>';
+            setLyricsFetchStatus('正在连接网易云、QQ 音乐、酷狗与 AMLL…');
+
+            try {
+                const result = await app.api.searchMusicLyricsCandidates({
+                    title,
+                    artist,
+                    album: track.album || '',
+                    durationMs: Math.round((track.duration || 0) * 1000)
                 });
-                playlistSubmenu.appendChild(item);
-            });
-        }
-    };
-    const addSelectedTracksToPlaylist = (playlistId) => {
-        const pl = customPlaylists.find(p => p.id === playlistId);
-        if (!pl || contextMenuTrackIndex === null) return;
-
-        const track = playlist[contextMenuTrackIndex];
-        if (!track) return;
-
-        if (pl.tracks.includes(track.path)) {
-            alert(`歌曲 "${track.title || '未知标题'}" 已在歌单 "${pl.name}" 中`);
-            return;
-        }
-
-        pl.tracks.push(track.path);
-        saveCustomPlaylists();
-        
-        // 如果当前正在查看该歌单，则刷新显示
-        if (filteredPlaylistSource?.type === 'playlist' && filteredPlaylistSource.id === playlistId) {
-            const tracks = pl.tracks.map(path => playlist.find(t => t.path === path)).filter(Boolean);
-            renderPlaylist(tracks);
-        }
-        
-        // 刷新侧边栏以更新歌曲计数
-        if (currentSidebarView === 'playlists') {
-            renderSidebarContent('playlists');
-        }
-    };
-
-
-    // ===== PLAYLIST EDIT MODAL FUNCTIONS =====
-
-    // --- Open Modal ---
-    const openPlaylistEditModal = (playlistId) => {
-        const pl = customPlaylists.find(p => p.id === playlistId);
-        if (!pl) return;
-
-        editingPlaylistId = playlistId;
-        modalSearchQuery = '';
-        lastModalClickIndex = -1; // Reset for shift-select
-        modalSearchInput.value = '';
-        modalPlaylistTitle.textContent = `编辑: ${pl.name}`;
-        renderModalSongList();
-        playlistEditModal.classList.add('visible');
-    };
-
-    // --- Close Modal ---
-    const closePlaylistEditModal = () => {
-        playlistEditModal.classList.remove('visible');
-        editingPlaylistId = null;
-        // Refresh sidebar if we're on playlists view
-        if (currentSidebarView === 'playlists') {
-            renderSidebarContent('playlists');
-        }
-    };
-
-    // --- Render Songs in Modal ---
-    const renderModalSongList = () => {
-        const pl = customPlaylists.find(p => p.id === editingPlaylistId);
-        if (!pl) return;
-
-        // Filter by search query
-        const query = modalSearchQuery.toLowerCase();
-        const filteredTracks = query
-            ? playlist.filter(t =>
-                (t.title || '').toLowerCase().includes(query) ||
-                (t.artist || '').toLowerCase().includes(query) ||
-                (t.album || '').toLowerCase().includes(query)
-            )
-            : playlist;
-
-        if (filteredTracks.length === 0) {
-            modalSongList.innerHTML = '<div class="music-modal-empty">没有匹配的歌曲</div>';
-            modalCount.textContent = `${pl.tracks.length} 首已添加`;
-            return;
-        }
-
-        modalSongList.innerHTML = '';
-        const fragment = document.createDocumentFragment();
-
-        filteredTracks.forEach((track, index) => {
-            const isInPlaylist = pl.tracks.includes(track.path);
-            const div = document.createElement('div');
-            div.className = `music-modal-song-item${isInPlaylist ? ' in-playlist' : ''}`;
-            div.dataset.path = track.path;
-            div.dataset.index = index;
-            div.innerHTML = `
-                <div class="music-modal-song-checkbox">
-                    <svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" fill="currentColor"/></svg>
-                </div>
-                <div class="music-modal-song-info">
-                    <div class="music-modal-song-title">${track.title || '未知标题'}</div>
-                    <div class="music-modal-song-artist">${track.artist || '未知艺术家'}</div>
-                </div>
-            `;
-            div.addEventListener('click', (e) => {
-                const clickedIndex = parseInt(div.dataset.index, 10);
-
-                if (e.shiftKey && lastModalClickIndex !== -1 && lastModalClickIndex !== clickedIndex) {
-                    // Shift-click: toggle range
-                    const start = Math.min(lastModalClickIndex, clickedIndex);
-                    const end = Math.max(lastModalClickIndex, clickedIndex);
-                    for (let i = start; i <= end; i++) {
-                        const targetPath = filteredTracks[i].path;
-                        // Check target state based on clicked item's desired state
-                        const targetIsIn = pl.tracks.includes(targetPath);
-                        const clickedIsIn = pl.tracks.includes(track.path);
-                        // If clicked item will be added, add all; if removed, remove all
-                        if (!clickedIsIn && !targetIsIn) {
-                            pl.tracks.push(targetPath);
-                        } else if (clickedIsIn && targetIsIn) {
-                            const idx = pl.tracks.indexOf(targetPath);
-                            if (idx !== -1) pl.tracks.splice(idx, 1);
-                        }
-                    }
-                    saveCustomPlaylists();
-                    renderModalSongList(); // Re-render to update all checkboxes
-                } else {
-                    toggleSongInPlaylist(track.path);
+                if (requestToken !== app.lyricsFetchRequestToken) return;
+                app.lyricsFetchCandidates = result?.candidates || [];
+                renderLyricsCandidates();
+                setLyricsFetchStatus(
+                    result?.success
+                        ? `找到 ${app.lyricsFetchCandidates.length} 个可用版本`
+                        : errText(result?.message, '歌词搜索失败'),
+                    result?.success ? 'success' : 'error'
+                );
+            } catch (error) {
+                if (requestToken !== app.lyricsFetchRequestToken) return;
+                app.lyricsFetchCandidates = [];
+                renderLyricsCandidates();
+                setLyricsFetchStatus(errText(error, '歌词搜索失败'), 'error');
+            } finally {
+                if (requestToken === app.lyricsFetchRequestToken) {
+                    app.lyricsFetchSearchBtn.disabled = false;
                 }
-                lastModalClickIndex = clickedIndex;
-            });
-            fragment.appendChild(div);
-        });
-
-        modalSongList.appendChild(fragment);
-        modalCount.textContent = `${pl.tracks.length} 首已添加`;
-    };
-
-    // --- Toggle Song in Playlist ---
-    const toggleSongInPlaylist = (trackPath) => {
-        const pl = customPlaylists.find(p => p.id === editingPlaylistId);
-        if (!pl) return;
-
-        const index = pl.tracks.indexOf(trackPath);
-        if (index === -1) {
-            pl.tracks.push(trackPath);
-        } else {
-            pl.tracks.splice(index, 1);
-        }
-        saveCustomPlaylists();
-
-        // Update UI
-        const item = modalSongList.querySelector(`[data-path="${CSS.escape(trackPath)}"]`);
-        if (item) {
-            item.classList.toggle('in-playlist', index === -1);
-        }
-        modalCount.textContent = `${pl.tracks.length} 首已添加`;
-    };
-
-    // --- Setup Modal Handlers ---
-    const setupModalHandlers = () => {
-        modalCloseBtn?.addEventListener('click', closePlaylistEditModal);
-        modalDoneBtn?.addEventListener('click', closePlaylistEditModal);
-
-        // Close on backdrop click
-        playlistEditModal?.addEventListener('click', (e) => {
-            if (e.target === playlistEditModal) {
-                closePlaylistEditModal();
             }
-        });
+        };
 
-        // Search
-        modalSearchInput?.addEventListener('input', (e) => {
-            modalSearchQuery = e.target.value;
-            renderModalSongList();
-        });
+        app.openLyricsFetchModal = (trackIndex) => {
+            const track = app.playlist[trackIndex];
+            if (!track) return;
+            app.lyricsFetchRequestToken++;
+            app.lyricsFetchTrackIndex = trackIndex;
+            app.lyricsFetchCandidates = [];
+            app.selectedLyricsCandidateKey = null;
+            app.lyricsFetchTitle.value = app.stripAudioExtension(track.title) || '';
+            app.lyricsFetchArtist.value = track.artist || '';
+            app.lyricsFetchTrack.textContent = `${app.stripAudioExtension(track.title) || '未知歌曲'} · ${track.artist || '未知艺术家'}`;
+            app.lyricsFetchResults.innerHTML = '<div class="music-modal-empty">点「搜索多个源」查找可用的歌词版本</div>';
+            app.lyricsFetchSelection.textContent = '尚未选择歌词版本';
+            app.lyricsFetchApply.disabled = true;
+            app.lyricsFetchSearchBtn.disabled = false;
+            setLyricsFetchStatus('');
+            app.lyricsFetchModal.classList.add('visible');
+            app.lyricsFetchTitle.focus({ preventScroll: true });
+        };
 
-        // ESC to close
-        playlistEditModal?.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                closePlaylistEditModal();
+        app.lyricsFetchSearchBtn.onclick = searchLyricsCandidates;
+        app.lyricsFetchClose.onclick = closeLyricsFetchModal;
+        // 点击遮罩不关闭；仅允许通过 Esc 或 × 主动关闭窗口。
+        // 中文输入法选词时按的回车、Esc 是给输入法的（isComposing），不算确定或关闭。
+        app.lyricsFetchTitle.onkeydown = app.lyricsFetchArtist.onkeydown = (event) => {
+            if (event.key === 'Enter' && !event.isComposing) searchLyricsCandidates();
+        };
+        app.lyricsFetchApply.onclick = async () => {
+            const track = app.playlist[app.lyricsFetchTrackIndex];
+            if (!track || !app.selectedLyricsCandidateKey || !app.api?.applyMusicLyricsCandidate) return;
+
+            const requestToken = app.lyricsFetchRequestToken;
+            // 手选版本优先，作废当前曲目仍在进行的自动获取。
+            if (app.pendingTrackPath === track.path) app.lyricsRequestToken++;
+            app.lyricsFetchApply.disabled = true;
+            app.lyricsFetchSearchBtn.disabled = true;
+            setLyricsFetchStatus('正在覆盖当前歌词文件…');
+            try {
+                const result = await app.api.applyMusicLyricsCandidate({
+                    candidateKey: app.selectedLyricsCandidateKey,
+                    title: track.title,
+                    artist: track.artist || ''
+                });
+                if (requestToken !== app.lyricsFetchRequestToken) return;
+                if (!result?.success) {
+                    setLyricsFetchStatus(errText(result?.message, '覆盖歌词失败'), 'error');
+                    app.lyricsFetchApply.disabled = false;
+                    return;
+                }
+
+                setLyricsFetchStatus('歌词已覆盖并立即生效', 'success');
+                if (app.pendingTrackPath === track.path) {
+                    app.currentLyricsData = result.lyrics;
+                    app.currentLyrics = app.normalizeStructuredLyrics(result.lyrics);
+                    app.currentLyricIndex = -1;
+                    app.renderLyrics();
+                }
+                // 获取成功后保留窗口及结果，由用户主动关闭。
+            } catch (error) {
+                if (requestToken !== app.lyricsFetchRequestToken) return;
+                setLyricsFetchStatus(errText(error, '覆盖歌词失败'), 'error');
+                app.lyricsFetchApply.disabled = false;
+            } finally {
+                if (requestToken === app.lyricsFetchRequestToken) app.lyricsFetchSearchBtn.disabled = false;
             }
-        });
-    };
+        };
 
-    // --- Simplified Context Menu (for single track) ---
-    let contextMenuTrackIndex = null;
+        app.playPauseBtn.onclick = () => app.toggleTransport();
+        app.prevBtn.onclick = () => app.prevTrack();
+        app.nextBtn.onclick = () => app.nextTrack();
+        app.modeBtn.onclick = () => {
+            app.setPlayMode(app.currentPlayMode + 1);
+        };
 
-    const setupContextMenuHandlers = () => {
-        // Right-click on playlist items
-        playlistEl.addEventListener('contextmenu', (e) => {
-            const li = e.target.closest('li');
-            if (li && li.dataset.index !== undefined) {
-                e.preventDefault();
-                contextMenuTrackIndex = parseInt(li.dataset.index, 10);
-                updatePlaylistSubmenu();
-                showContextMenu(e.clientX, e.clientY);
+        app.volumeSlider.oninput = (e) => {
+            const val = parseFloat(e.target.value);
+            app.updateVolumeSliderBackground(val);
+            if (app.api?.setMusicVolume) {
+                if (app.sendLatest) app.sendLatest('volume', () => app.api.setMusicVolume(val));
+                else app.api.setMusicVolume(val);
             }
-        });
+            if (app.wnpAdapter) app.wnpAdapter.sendUpdate();
+            app.saveSettings();
+        };
 
-        // Hide context menu on click outside
-        document.addEventListener('click', (e) => {
-            if (!contextMenu.contains(e.target)) {
-                hideContextMenu();
+        let dragRect = null;
+        let dragEndTimer = 0;
+        app.handleProgressUpdate = async (e, shouldSeek = false, knownRect = null) => {
+            const rect = knownRect || app.progressContainer.getBoundingClientRect();
+            const offsetX = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
+            const width = rect.width;
+
+            if (app.lastKnownDuration > 0 && width > 0) {
+                const newTime = (offsetX / width) * app.lastKnownDuration;
+                // Update UI immediately
+                app.progress.style.width = `${(newTime / app.lastKnownDuration) * 100}%`;
+                app.currentTimeEl.textContent = app.formatTime(newTime);
+
+                if (shouldSeek) await app.seekTo(newTime);
             }
+        };
+
+        const onProgressMove = (e) => {
+            if (app.dragInProgress) app.handleProgressUpdate(e, false, dragRect);
+        };
+        const detachProgressDrag = () => {
+            window.removeEventListener('mousemove', onProgressMove);
+            window.removeEventListener('mouseup', onProgressUp);
+            dragRect = null;
+        };
+        const onProgressUp = (e) => {
+            const rect = dragRect;
+            detachProgressDrag();
+            if (app.dragInProgress) {
+                app.handleProgressUpdate(e, true, rect);
+                if (dragEndTimer) clearTimeout(dragEndTimer);
+                dragEndTimer = setTimeout(() => { dragEndTimer = 0; app.dragInProgress = false; }, 0);
+            }
+        };
+        listenerDisposers.push(() => {
+            detachProgressDrag();
+            if (dragEndTimer) { clearTimeout(dragEndTimer); dragEndTimer = 0; }
         });
 
-        // Context menu actions
-        contextMenu.addEventListener('click', (e) => {
-            const item = e.target.closest('.context-menu-item');
-            if (!item) return;
+        app.progressContainer.onmousedown = (e) => {
+            app.dragInProgress = true;
+            app.stopStatePolling();
+            dragRect = app.progressContainer.getBoundingClientRect();
+            window.addEventListener('mousemove', onProgressMove);
+            window.addEventListener('mouseup', onProgressUp);
+            app.handleProgressUpdate(e, false, dragRect);
+        };
 
-            const action = item.dataset.action;
-            if (!action) return;
+        app.progressBar.onclick = (e) => {
+            if (!app.dragInProgress) app.handleProgressUpdate(e, true);
+        };
 
-            // Capture the index immediately to avoid issues with async callbacks
-            const trackIndex = contextMenuTrackIndex;
 
-            switch (action) {
-                case 'play':
-                    if (trackIndex !== null) {
-                        shuffleQueue = []; // Reset shuffle on manual selection
-                        loadTrack(trackIndex);
-                    }
-                    break;
-                case 'play-next':
-                    console.log('Play next - queue feature');
-                    break;
-                case 'create-playlist-add':
-                    showPlaylistDialog((newPlaylist) => {
-                        const track = playlist[trackIndex];
-                        if (track && !newPlaylist.tracks.includes(track.path)) {
-                            newPlaylist.tracks.push(track.path);
-                            saveCustomPlaylists();
-                        }
+        app.addFolderBtn.onclick = () => app.api?.addMusicFolder?.();
+        app.shareBtn.onclick = () => app.shareCurrentTrack();
+
+        app.deviceSelect.onchange = () => app.configureOutput();
+        app.wasapiSwitch.onchange = () => { if (!app.wasapiSwitch._programmaticUpdate) app.configureOutput(); };
+        app.eqSwitch.onchange = () => {
+            app.updateEqSectionState();
+            if (!app.eqSwitch._programmaticUpdate) app.sendEqSettings();
+        };
+        app.eqTypeSelect.onchange = () => {
+            app.firTapsSelect.style.display = app.eqTypeSelect.value === 'FIR' ? 'block' : 'none';
+            app.sendEqSettings();
+        };
+        app.firTapsSelect.onchange = () => app.sendEqSettings();
+        app.eqPresetSelect.onchange = (e) => app.applyEqPreset(e.target.value);
+        app.ditherSwitch.onchange = () => { app.syncDitherSection(); app.updateOptimizations(); };
+        app.replaygainSwitch.onchange = () => {
+            if (app.replaygainSwitch._programmaticUpdate) return;
+            app.loudnessModeSelect.value = app.replaygainSwitch.checked ? 'replaygain_track' : 'track';
+            // 只换模式不开归一化，开关亮了却什么都不变。
+            if (app.replaygainSwitch.checked) app.loudnessSwitch.checked = true;
+            app.updateLoudnessSettings();
+        };
+        app.upsamplingSelect.onchange = () => app.configureUpsampling();
+        app.resampleQualitySelect.onchange = () => app.configureResampling();
+        app.resampleCacheSwitch.onchange = () => app.configureResampling();
+        app.preemptiveResampleSwitch.onchange = () => app.configureResampling();
+
+        app.irSwitch.onchange = () => {
+            if (app.irSwitch.checked) { if (app.irLoadedPath) app.loadIrFile(app.irLoadedPath); else app.irLoadBtn.click(); }
+            else app.unloadIr();
+        };
+        app.irPresetSelect.onchange = async (e) => {
+            const val = e.target.value;
+            if (val === 'custom') { 
+                app.irLoadBtn.style.display = 'block'; 
+                app.irLoadBtn.click(); 
+            } else if (val === '') {
+                app.irLoadBtn.style.display = 'none';
+                app.unloadIr();
+            } else {
+                app.irLoadBtn.style.display = 'none';
+                try {
+                    const filePath = await app.api.getMusicIrPresetPath(val);
+                    if (filePath) app.loadIrFile(filePath);
+                    else app.updateIrStatus('预设文件未找到', 'error');
+                } catch (err) {
+                    console.error('[Music] Failed to load IR preset:', err);
+                    app.updateIrStatus('加载预设失败', 'error');
+                }
+            }
+        };
+
+        app.loadAvailableIrPresets = async () => {
+            try {
+                const presets = await app.api.listMusicIrPresets();
+                if (presets && presets.length > 0) {
+                    const select = app.irPresetSelect;
+                    if (!select || select.options.length < 2) return;
+                    // 保留第一个和最后一个选项
+                    const customOption = select.options[select.options.length - 1];
+                    const defaultOption = select.options[0];
+                    const frag = document.createDocumentFragment();
+                    frag.appendChild(defaultOption);
+                    presets.forEach(p => {
+                        const opt = document.createElement('option');
+                        opt.value = p;
+                        opt.textContent = p;
+                        frag.appendChild(opt);
                     });
-                    break;
-                case 'remove-from-list':
-                    if (filteredPlaylistSource?.type === 'playlist') {
-                        const pl = customPlaylists.find(p => p.id === filteredPlaylistSource.id);
-                        const track = playlist[trackIndex];
-                        if (pl && track) {
-                            pl.tracks = pl.tracks.filter(path => path !== track.path);
-                            saveCustomPlaylists();
-                            const tracks = pl.tracks.map(path => playlist.find(t => t.path === path)).filter(Boolean);
-                            renderPlaylist(tracks);
-                        }
+                    frag.appendChild(customOption);
+                    select.innerHTML = '';
+                    select.appendChild(frag);
+                }
+            } catch (err) {
+                console.error('[Music] Failed to update IR presets list:', err);
+            }
+        };
+        app.loadAvailableIrPresets();
+        app.irLoadBtn.onclick = () => app.pickIrFile();
+
+        // --- IR Help Tip Logic ---
+        const irHelpIcon = document.getElementById('ir-help-icon');
+        const irHelpTip = document.getElementById('ir-help-tip');
+        const irAutoEqLink = document.getElementById('ir-autoeq-link');
+
+        if (irHelpIcon && irHelpTip) {
+            irHelpIcon.onclick = (e) => {
+                e.stopPropagation();
+                const isHidden = irHelpTip.style.display === 'none';
+                irHelpTip.style.display = isHidden ? 'block' : 'none';
+            };
+            
+            if (irAutoEqLink) {
+                irAutoEqLink.onclick = (e) => {
+                    e.preventDefault();
+                    if (app.api?.sendOpenExternalLink) {
+                        app.api.sendOpenExternalLink('https://autoeq.app/');
                     }
-                    break;
+                };
             }
-            hideContextMenu();
-            contextMenuTrackIndex = null;
-        });
-    };
 
-    // --- Dialog Event Handlers ---
-    const setupDialogHandlers = () => {
-        createPlaylistBtn?.addEventListener('click', () => {
-            showPlaylistDialog();
-        });
-
-        dialogCancel?.addEventListener('click', hidePlaylistDialog);
-
-        dialogConfirm?.addEventListener('click', () => {
-            const name = playlistNameInput.value.trim();
-            if (name) {
-                const newPlaylist = createNewPlaylist(name);
-                if (pendingAddToPlaylist) {
-                    pendingAddToPlaylist(newPlaylist);
+            // 点击外部关闭提示
+            addManagedListener(document, 'click', (e) => {
+                if (irHelpTip.style.display === 'block' && !irHelpTip.contains(e.target) && e.target !== irHelpIcon) {
+                    irHelpTip.style.display = 'none';
                 }
-                hidePlaylistDialog();
-                if (currentSidebarView === 'playlists') {
-                    renderSidebarContent('playlists');
-                }
-            }
-        });
-
-        playlistNameInput?.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                dialogConfirm?.click();
-            } else if (e.key === 'Escape') {
-                hidePlaylistDialog();
-            }
-        });
-
-        playlistDialog?.addEventListener('click', (e) => {
-            if (e.target === playlistDialog) {
-                hidePlaylistDialog();
-            }
-        });
-    };
-
-    // --- Initialize Sidebar ---
-    const initSidebar = async () => {
-        await loadCustomPlaylists();
-        setupSidebarTabs();
-        setupContextMenuHandlers();
-        setupDialogHandlers();
-        setupModalHandlers();
-        renderSidebarContent('all');
-    };
-
-    // --- App Initialization ---
-    const init = async () => {
-        if (window.electron) {
-            window.electron.send('music-renderer-ready');
-        }
-        visualizerCanvas.width = visualizerCanvas.clientWidth;
-        visualizerCanvas.height = visualizerCanvas.clientHeight;
-
-        // --- Initialize Particles ---
-        recreateParticles();
-
-
-        setupElectronHandlers();
-        setupMediaSessionHandlers(); // Setup OS media controls
-        updateModeButton();
-        await initializeTheme();
-
-        // Setup phantom audio
-        try {
-            phantomAudio.src = createSilentAudio();
-        } catch (e) {
-            console.error("Failed to create silent audio:", e);
+            });
         }
 
-        // Initialize WebNowPlaying Adapter for Rainmeter
-        wnpAdapter = new WebNowPlayingAdapter();
+        app.loudnessSwitch.onchange = () => app.updateLoudnessSettings();
+        app.loudnessModeSelect.onchange = () => app.updateLoudnessSettings();
+        app.loudnessLufsSlider.oninput = () => { app.updateLoudnessLufsDisplay(); app.updateLoudnessSettings(); };
+        app.loudnessPreampSlider.oninput = () => { app.updateLoudnessPreampDisplay(); app.updateLoudnessSettings(); };
 
-        if (window.electron) {
-            const savedPlaylist = await window.electron.invoke('get-music-playlist');
-            if (savedPlaylist && savedPlaylist.length > 0) {
-                playlist = savedPlaylist;
-                renderPlaylist();
-                await loadTrack(0, false); // Wait for the track to load
+        app.saturationSwitch.onchange = () => app.updateSaturationSettings();
+        app.saturationTypeSelect.onchange = () => app.updateSaturationSettings();
+        app.saturationDriveSlider.oninput = () => { app.updateSaturationDriveDisplay(); app.updateSaturationSettings(); };
+        app.saturationMixSlider.oninput = () => { app.updateSaturationMixDisplay(); app.updateSaturationSettings(); };
+
+        app.crossfeedSwitch.onchange = () => app.updateCrossfeedSettings();
+        app.crossfeedMixSlider.oninput = () => { app.updateCrossfeedMixDisplay(); app.updateCrossfeedSettings(); };
+
+        app.dynamicLoudnessSwitch.onchange = () => app.updateDynamicLoudnessSettings();
+        app.dynamicLoudnessStrengthSlider.oninput = () => { app.updateDynamicLoudnessStrengthDisplay(); app.updateDynamicLoudnessSettings(); };
+
+        app.outputBitsSelect.onchange = () => app.updateNoiseShaperSettings();
+        app.noiseShaperCurveSelect.onchange = () => app.updateNoiseShaperSettings();
+
+        const sidebarScrollHost = app.leftSidebar || document.body;
+        const markSidebarScrolling = () => {
+            if (!app.isSidebarScrolling) {
+                app.isSidebarScrolling = true;
+                sidebarScrollHost.classList.add('sidebar-is-scrolling');
             }
-            // Initialize sidebar after playlist is loaded
-            await initSidebar();
-            // Sync initial volume
-            const initialState = await window.electron.invoke('music-get-state');
-            if (initialState && initialState.state && initialState.state.volume !== undefined) {
-                volumeSlider.value = initialState.state.volume;
-                updateVolumeSliderBackground(initialState.state.volume);
+            if (app.sidebarScrollEndTimer) clearTimeout(app.sidebarScrollEndTimer);
+            app.sidebarScrollEndTimer = setTimeout(() => {
+                app.sidebarScrollEndTimer = null;
+                app.isSidebarScrolling = false;
+                sidebarScrollHost.classList.remove('sidebar-is-scrolling');
+            }, 140);
+        };
+        addManagedListener(app.playlistEl, 'scroll', markSidebarScrolling, { passive: true });
+
+        // 经典列表当前显示的顺序（可能按标题、歌手等排过序）。
+        app.classicOrder = () => {
+            // 档案页开着时经典列表还没重画，按它待画的那组歌算
+            if (app.classicPendingSongs) {
+                if (app.classicPendingSongs === app.playlist) return app.playlist.slice();
+                const inLib = new Set(app.playlist);
+                return app.classicPendingSongs.filter(t => inLib.has(t));
             }
-        }
+            // 列表只建了看得见的那些行，顺序按它要显示的整组歌算
+            const shown = app.classicShownSongs?.();
+            if (Array.isArray(shown)) {
+                if (shown === app.playlist) return app.playlist.slice();
+                const inLib = new Set(app.playlist);
+                return shown.filter(t => inLib.has(t));
+            }
+            return Array.from(app.playlistEl.children, li => app.playlist[Number(li.dataset.index)]).filter(Boolean);
+        };
+        app.playlistEl.addEventListener('click', (e) => {
+            const li = e.target?.closest?.('li');
+            if (!li || !app.playlistEl.contains(li)) return;
+            const index = parseInt(li.dataset.index, 10);
+            // 从经典列表点播：上下文就是看到的这一组、按看到的顺序。
+            if (typeof app.playFromContext === 'function') {
+                app.playFromContext(app.classicOrder(), index, { source: app.filteredPlaylistSource, origin: 'classic', render: false });
+            } else app.loadTrack(index);
+        });
+        app.playlistEl.addEventListener('contextmenu', (e) => {
+            const li = e.target?.closest?.('li');
+            if (li && app.playlistEl.contains(li)) {
+                e.preventDefault(); app.contextMenuTrackIndex = parseInt(li.dataset.index, 10);
+                app.showContextMenu(e.clientX, e.clientY);
+            }
+        });
 
-        // --- New: Populate devices and set initial state ---
-        // 刷新页面后，直接获取设备列表，不再强制重新扫描以避免启动卡顿
-        populateDeviceList(false);
-        createEqBands(); // Create EQ sliders
-        populateEqPresets(); // Populate EQ presets
-        window.electron.invoke('music-get-state').then(initialDeviceState => {
-            if (initialDeviceState && initialDeviceState.state) {
-                currentDeviceId = initialDeviceState.state.device_id;
-                useWasapiExclusive = initialDeviceState.state.exclusive_mode;
-                deviceSelect.value = currentDeviceId === null ? 'default' : currentDeviceId;
-                wasapiSwitch.checked = useWasapiExclusive;
+        app.sidebarTabs.forEach(tab => tab.onclick = () => {
+            app.sidebarTabs.forEach(t => t.classList.remove('active')); tab.classList.add('active');
+            app.renderSidebarContent(tab.dataset.view);
+        });
 
-                // Set initial EQ state from engine
-                if (initialDeviceState.state.eq_enabled !== undefined) {
-                    eqEnabled = initialDeviceState.state.eq_enabled;
-                    eqSwitch.checked = eqEnabled;
-                    eqSection.classList.toggle('expanded', eqEnabled);
-                }
-                if (initialDeviceState.state.eq_type !== undefined) {
-                    eqTypeSelect.value = initialDeviceState.state.eq_type;
-                }
-                if (initialDeviceState.state.dither_enabled !== undefined) {
-                    ditherSwitch.checked = initialDeviceState.state.dither_enabled;
-                }
-                if (initialDeviceState.state.replaygain_enabled !== undefined) {
-                    replaygainSwitch.checked = initialDeviceState.state.replaygain_enabled;
-                }
-                if (initialDeviceState.state.eq_bands) {
-                    for (const [band, gain] of Object.entries(initialDeviceState.state.eq_bands)) {
-                        const slider = document.getElementById(`eq-${band}`);
-                        if (slider) {
-                            slider.value = gain;
-                        }
-                        eqBands[band] = gain;
+        app.createPlaylistBtn.onclick = () => app.showPlaylistDialog((name) => {
+            const id = Date.now().toString(); app.customPlaylists.push({ id, name, tracks: [] });
+            app.saveCustomPlaylists(); app.renderSidebarContent('playlists');
+            try { app.archiveView?.refresh?.(); } catch (_) {}
+        });
+        app.dialogCancel.onclick = () => app.hidePlaylistDialog();
+        app.dialogConfirm.onclick = () => {
+            const name = app.playlistNameInput.value.trim();
+            if (name && app.pendingAddToPlaylist) { app.pendingAddToPlaylist(name); app.hidePlaylistDialog(); }
+        };
+        app.playlistNameInput.onkeydown = (e) => {
+            if (e.isComposing) return; // 输入法还在选词：回车是把拼音上屏，不是确定
+            if (e.key === 'Enter') app.dialogConfirm.click();
+            if (e.key === 'Escape') app.dialogCancel.click();
+        };
+
+        const closePlaylistEditModal = () => {
+            if (modalSearchTimer) { clearTimeout(modalSearchTimer); modalSearchTimer = null; }
+            const modal = app.playlistEditModal;
+            const ret = modal?._returnFocus;
+            if (modal) modal._returnFocus = null;
+            if (ret && ret !== document.body && ret.isConnected && !modal.contains(ret) && !ret.closest?.('[inert], [hidden]')) ret.focus?.({ preventScroll: true });
+            else if (modal?.contains(document.activeElement)) document.activeElement?.blur?.();
+            modal.classList.remove('visible');
+            if (app.currentSidebarView === 'playlists') app.renderSidebarContent('playlists');
+        };
+        app.modalCloseBtn.onclick = app.modalDoneBtn.onclick = closePlaylistEditModal;
+        app.modalSearchInput.oninput = (e) => {
+            const nextQuery = e.target.value;
+            app.modalSearchQuery = nextQuery;
+            if (modalSearchTimer) { clearTimeout(modalSearchTimer); modalSearchTimer = null; }
+            if (!nextQuery.trim()) { app.renderModalSongList(); return; }
+            modalSearchTimer = setTimeout(() => {
+                modalSearchTimer = null;
+                if (app.playlistEditModal?.classList.contains('visible')) app.renderModalSongList();
+            }, 120);
+        };
+
+        addManagedListener(document, 'click', (e) => {
+            const t = e.target;
+            if (!(t && typeof t.nodeType === 'number' && app.contextMenu.contains(t))) app.contextMenu.classList.remove('visible');
+        });
+        addManagedListener(document, 'keydown', (e) => {
+            if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+            if (document.querySelector('.dialog-overlay.music-dialog.visible:not([data-closing])')) return;
+            if (app.playlistDialog?.classList.contains('visible')) { app.hidePlaylistDialog(); e.preventDefault(); return; }
+            if (app.playlistEditModal?.classList.contains('visible')) { closePlaylistEditModal(); e.preventDefault(); return; }
+            if (e.key === 'Escape' && !e.isComposing && app.lyricsFetchModal?.classList.contains('visible')) { closeLyricsFetchModal(); e.preventDefault(); }
+        });
+        // ── 右键菜单的作用范围 ──
+        // 「从列表中移除」要按右键时所在的视图决定删哪里，而不是按上一次从哪里点播。
+        // 经典列表记下它此刻显示的是哪一组；档案页由档案视图告诉我们选中的是哪一列。
+        const appHooks = (globalThis.MusicAppHooks || require('./music-app-hooks.js'));
+        app.playlistViewSource = null;
+        appHooks.wrap(app, 'renderPlaylist', 'menu-scope', (renderPlaylistBase) => (filtered) => {
+            let source = filtered ? (app.filteredPlaylistSource || { type: 'filter' }) : null;
+            if (source?.type === 'playlist') {
+                // 语义搜索等别的入口不会清掉旧的歌单来源：显示的歌不全在这个歌单里，就不算歌单视图。
+                const pl = app.customPlaylists.find(p => p.id === source.id);
+                let allIn = Boolean(pl);
+                if (allIn) {
+                    const paths = new Set(pl.tracks);
+                    for (let i = 0; i < filtered.length; i += 1) {
+                        if (!paths.has(filtered[i].path)) { allIn = false; break; }
                     }
                 }
-                // Set initial upsampling state
-                if (initialDeviceState.state.target_samplerate !== undefined) {
-                    targetUpsamplingRate = initialDeviceState.state.target_samplerate || 0;
-                    upsamplingSelect.value = targetUpsamplingRate;
+                if (!allIn) source = { type: 'filter' };
+            }
+            app.playlistViewSource = source;
+            const result = renderPlaylistBase(filtered);
+            // 正在放的上下文是从经典列表点出来的：列表换了排序（同一组歌），队列跟着换顺序。
+            if (app.contextFrom?.('classic') && app.classicOrder) app.reorderContext(app.classicOrder(), 'classic');
+            return result;
+        });
+        const onScopeDoc = typeof addManagedListener === 'function'
+            ? (type, handler, opts) => addManagedListener(document, type, handler, opts)
+            : (type, handler, opts) => document.addEventListener(type, handler, opts);
+        let pendingMenuSurface = null;
+        onScopeDoc('contextmenu', (e) => {
+            pendingMenuSurface = e.target?.closest?.('#playlist') ? 'classic'
+                : e.target?.closest?.('#music-archive-view') ? 'archive' : null;
+        }, true);
+        onScopeDoc('click', (e) => {
+            if (e.target?.closest?.('#music-archive-view [data-act="save"]')) pendingMenuSurface = 'archive';
+        }, true);
+        const archiveMenuScope = () => {
+            if (app.contextMenuScopeHint !== undefined) { const hint = app.contextMenuScopeHint; app.contextMenuScopeHint = undefined; return hint; }
+            try {
+                const d = app.archiveView?.debug?.();
+                const n = d?.columns?.length || 0;
+                const id = n ? d.columns[((d.lane % n) + n) % n].id : '';
+                if (id.startsWith('playlist:')) {
+                    const plId = id.slice('playlist:'.length);
+                    const pl = app.customPlaylists.find(p => String(p.id) === plId);
+                    if (pl) return { type: 'playlist', id: pl.id, name: pl.name };
                 }
+            } catch (err) { /* 拿不到就按曲库处理，曲库移除会先确认 */ }
+            return null;
+        };
+        appHooks.wrap(app, 'showContextMenu', 'menu-scope', (showContextMenuBase) => (x, y) => {
+            const surface = pendingMenuSurface;
+            pendingMenuSurface = null;
+            app.contextMenuScope = surface === 'classic' ? app.playlistViewSource
+                : surface === 'archive' ? archiveMenuScope() : null;
+            return showContextMenuBase(x, y);
+        });
+        const notify = (message, action) => {
+            try { window.MusicToast?.show?.({ message, action }); } catch (err) { /* 提示层不在时只是没有撤销 */ }
+        };
+        const removeFromPlaylist = (scope, track) => {
+            const pl = app.customPlaylists.find(p => p.id === scope.id);
+            if (!pl) return;
+            const at = pl.tracks.indexOf(track.path);
+            if (at < 0) return;
+            pl.tracks.splice(at, 1);
+            const refresh = () => {
+                app.saveCustomPlaylists();
+                if (app.playlistViewSource?.type === 'playlist' && app.playlistViewSource.id === pl.id) {
+                    const byPath = new Map();
+                    for (const tr of app.playlist) if (tr && tr.path && !byPath.has(tr.path)) byPath.set(tr.path, tr);
+                    app.currentFilteredTracks = pl.tracks.map(p => byPath.get(p)).filter(Boolean);
+                    app.renderPlaylist(app.currentFilteredTracks);
+                }
+                app.archiveView?.refresh?.();
+                app.refreshPreload?.();
+            };
+            refresh();
+            notify(`已从歌单「${pl.name}」移除`, { label: '撤销', run: () => { if (!pl.tracks.includes(track.path)) { pl.tracks.splice(Math.min(at, pl.tracks.length), 0, track.path); refresh(); } } });
+        };
+        const removeFromLibrary = async (index) => {
+            const track = app.playlist[index];
+            if (!track) return;
+            const name = app.stripAudioExtension ? app.stripAudioExtension(track.title || '') : (track.title || '');
+            const ask = { title: `从曲库移除「${name}」？`, message: '只是不再显示在播放器里，磁盘上的文件不会删除。', confirmText: '移除', danger: true };
+            const ok = window.MusicDialog ? await window.MusicDialog.confirm(ask) : confirm(`${ask.title}\n${ask.message}`);
+            // 确认框开着时列表可能已经变了（扫描、别处删除）：按对象重新找位置。
+            if (!ok) return;
+            index = app.playlist.indexOf(track);
+            if (index < 0) return;
+            const wasCurrent = app.currentTrackIndex === index;
+            // 删的正是在放的这首：先按当前列表记下它后面那首，删完直接接上（不跳过一首）。
+            const active = app.currentFilteredTracks || app.playlist;
+            const pos = active.indexOf(track);
+            const follower = wasCurrent && active.length > 1 ? active[(pos + 1) % active.length] : null;
+            const wasPlaying = Boolean(app.isPlaying || app.playIntent);
+            app.playlist.splice(index, 1);
+            if (Array.isArray(app.currentFilteredTracks)) app.currentFilteredTracks = app.currentFilteredTracks.filter(t => t !== track);
+            if (!wasCurrent && app.currentTrackIndex > index) app.currentTrackIndex--;
+            const view = app.playlistViewSource;
+            if (view && Array.isArray(app.currentFilteredTracks)) app.renderPlaylist(app.currentFilteredTracks);
+            else app.renderPlaylist();
+            if (wasCurrent) {
+                const next = follower && follower !== track ? app.playlist.indexOf(follower) : -1;
+                if (next >= 0) app.loadTrack(next, wasPlaying);
+                else { app.pauseTrack?.(); app.currentTrackIndex = Math.min(index, app.playlist.length - 1); }
+            }
+            app.saveLibrary();
+            app.archiveView?.refresh?.();
+            if (!wasCurrent) app.refreshPreload?.();
+            notify(`已从曲库列表移除「${name}」`, { label: '撤销', run: () => {
+                if (app.playlist.includes(track)) return;
+                const at = Math.min(index, app.playlist.length);
+                app.playlist.splice(at, 0, track);
+                if (app.currentTrackIndex >= at) app.currentTrackIndex++;
+                if (Array.isArray(app.currentFilteredTracks) && view && pos >= 0 && !app.currentFilteredTracks.includes(track)) {
+                    const list = app.currentFilteredTracks.slice();
+                    list.splice(Math.min(pos, list.length), 0, track);
+                    app.currentFilteredTracks = list;
+                }
+                if (app.currentFilteredTracks && view) app.renderPlaylist(app.currentFilteredTracks); else app.renderPlaylist();
+                app.saveLibrary();
+                app.archiveView?.refresh?.();
+                app.refreshPreload?.();
+            } });
+        };
+        app.removeTrackInScope = (index, scope = app.contextMenuScope) => {
+            const track = app.playlist[index];
+            if (!track) return;
+            if (scope?.type === 'playlist') removeFromPlaylist(scope, track);
+            else removeFromLibrary(index);
+        };
+
+        app.contextMenu.querySelectorAll('.context-menu-item').forEach(item => {
+            item.onclick = (e) => {
+                const action = item.dataset.action; if (!action || action === 'add-to-playlist') return;
+                if (action === 'play') app.loadTrack(app.contextMenuTrackIndex);
+                else if (action === 'get-lyrics') app.openLyricsFetchModal(app.contextMenuTrackIndex);
+                else if (action === 'play-next' || action === 'add-to-queue') {
+                    // 进播放器的手动队列；引擎的预载槽由队列自己去填，不在这里直接写。
+                    const t = app.playlist[app.contextMenuTrackIndex];
+                    const next = action === 'play-next';
+                    const before = app.queueSnapshot?.() || [];
+                    const queued = next ? app.queuePlayNext?.(t) : app.queueAdd?.(t);
+                    if (queued) {
+                        const name = app.stripAudioExtension ? app.stripAudioExtension(queued.title || '') : (queued.title || '');
+                        try {
+                            window.MusicToast?.show({ id: 'queue', kind: 'success', message: `${next ? '下一首播放' : '已加入队列'}：${name}`,
+                                action: { label: '撤销', run: () => app.queueRevert([queued], before) } });
+                        } catch (err) { /* 没有提示层也不影响入队 */ }
+                    }
+                } else if (action === 'create-playlist-add') {
+                    const track = app.playlist[app.contextMenuTrackIndex];
+                    if (track?.path) {
+                        app.showPlaylistDialog((name) => {
+                            const id = Date.now().toString();
+                            app.customPlaylists.push({ id, name, tracks: [track.path] });
+                            app.saveCustomPlaylists();
+                            if (app.currentSidebarView === 'playlists') app.renderSidebarContent('playlists');
+                            try { app.archiveView?.refresh?.(); } catch (_) {}
+                        });
+                    }
+                } else if (action === 'remove-from-list') {
+                    app.removeTrackInScope(app.contextMenuTrackIndex);
+                }
+                app.contextMenu.classList.remove('visible');
+            };
+        });
+
+        app.searchInput.oninput = (e) => {
+            if (app.isSemanticSearchActive) {
+                // 语义搜索模式下不随输入过滤；但把框清空就回到整个曲库，不然还停在上一次的语义结果上。
+                if (!app.searchInput.value.trim() && app.currentFilteredTracks) {
+                    app.currentFilteredTracks = null; app.filteredPlaylistSource = null;
+                    app.renderPlaylist(null);
+                }
+                return;
+            }
+            // 连续输入时只在停顿后过滤一次，避免每敲一个字就重建整个列表。
+            clearTimeout(app.searchInputTimer);
+            app.searchInputTimer = setTimeout(() => {
+                if (app.isSemanticSearchActive) return;
+                const query = app.searchInput.value.trim();
+                app.currentFilteredTracks = query ? app.searchTracks(app.playlist, query) : null; app.filteredPlaylistSource = null; // 搜索结果是整个曲库里搜的，不再算某个歌单
+                app.renderPlaylist(app.currentFilteredTracks);
+            }, 120);
+        };
+
+        app.searchInput.onkeydown = (e) => {
+            if (e.key === 'Enter' && !e.isComposing && app.isSemanticSearchActive) {
+                const query = app.searchInput.value.trim();
+                if (query) app.performSemanticSearch(query);
+            }
+        };
+
+        app.semanticSearchBtn.onclick = () => {
+            app.isSemanticSearchActive = !app.isSemanticSearchActive;
+            app.semanticSearchBtn.classList.toggle('active', app.isSemanticSearchActive);
+            app.searchInput.placeholder = app.isSemanticSearchActive ? "描述想听的歌，按语义搜索" : "搜索歌曲";
+            
+            if (!app.isSemanticSearchActive) {
+                // 退出语义搜索时恢复普通搜索
+                const query = app.searchInput.value.trim();
+                app.currentFilteredTracks = query ? app.searchTracks(app.playlist, query) : null; app.filteredPlaylistSource = null; // 搜索结果是整个曲库里搜的，不再算某个歌单
+                app.renderPlaylist(app.currentFilteredTracks);
+            }
+        };
+
+        app.minimizeBtn.onclick = () => { app.api?.minimizeWindow?.(); };
+        app.maximizeBtn.onclick = () => { app.api?.maximizeWindow?.(); };
+        app.closeBtn.onclick = () => { app.api?.closeWindow?.(); };
+
+
+        addManagedListener(window, 'resize', () => {
+            if (document.body.classList.contains('music-archive-on') || !app.visualizerCanvas) return;
+            const w = app.visualizerCanvas.clientWidth;
+            const h = app.visualizerCanvas.clientHeight;
+            if (w > 0 && h > 0 && (app.visualizerCanvas.width !== w || app.visualizerCanvas.height !== h)) {
+                app.visualizerCanvas.width = w;
+                app.visualizerCanvas.height = h;
+                app.recreateParticles();
             }
         });
+        return () => {
+            while (listenerDisposers.length) {
+                const dispose = listenerDisposers.pop();
+                try { dispose(); } catch (_) {}
+            }
+        };
     };
 
-    init();
+    const setupElectronHandlers = () => {
+        if (!app.api?.onMusicScanStart) return null;
+        const disposers = [];
+        const trackIpc = (unsub) => { if (typeof unsub === 'function') disposers.push(unsub); };
+        // 同时在扫几个文件夹（连着拖进来、或扫描途中又加了一个）：先扫完的那个不能把「正在扫描」藏掉。
+        let activeScans = 0;
+        let lastScanPct = '';
+        let lastScanLabel = '';
+        trackIpc(app.api.onMusicScanStart(() => { activeScans += 1; lastScanPct = ''; lastScanLabel = ''; app.loadingIndicator.style.display = 'flex'; app.scanProgressContainer.style.display = 'none'; }));
+        trackIpc(app.api.onMusicScanProgress((data) => {
+            if (app.scanProgressContainer.style.display !== 'block') app.scanProgressContainer.style.display = 'block';
+            const percent = data.total > 0 ? Math.min(100, (data.current / data.total) * 100) : 0;
+            const pctStr = `${percent.toFixed(1)}%`;
+            if (pctStr !== lastScanPct) { lastScanPct = pctStr; app.scanProgressBar.style.width = pctStr; }
+            const label = `正在扫描: ${data.current} / ${data.total}`;
+            if (label !== lastScanLabel) { lastScanLabel = label; app.scanProgressLabel.textContent = label; }
+        }));
+        // 扫描途中节流追加曲目（400ms 重排一次），结束时在 complete 里恢复磁盘顺序并存盘
+        let scanBatchTimer = 0, scanKnownPaths = null, scanAddedPaths = null;
+        disposers.push(() => { if (scanBatchTimer) { clearTimeout(scanBatchTimer); scanBatchTimer = 0; } });
+        const flushScanBatches = () => { scanBatchTimer = 0; app.renderPlaylist(); app.renderSidebarContent(app.currentSidebarView); };
+        trackIpc(app.api.onMusicScanBatch?.((data) => {
+            const inc = data && Array.isArray(data.tracks) ? data.tracks : [];
+            if (!scanKnownPaths) {
+                scanKnownPaths = new Set();
+                for (let i = 0; i < app.playlist.length; i++) scanKnownPaths.add(app.playlist[i].path);
+            }
+            const fresh = [];
+            for (let i = 0; i < inc.length; i++) {
+                const t = inc[i];
+                if (t && t.path && !scanKnownPaths.has(t.path)) {
+                    scanKnownPaths.add(t.path);
+                    (scanAddedPaths || (scanAddedPaths = new Set())).add(t.path);
+                    fresh.push(t);
+                }
+            }
+            if (!fresh.length) return;
+            app.playlist = app.playlist.concat(fresh);
+            if (!scanBatchTimer) scanBatchTimer = setTimeout(flushScanBatches, 400);
+        }));
+        trackIpc(app.api.onMusicScanComplete((data) => {
+            clearTimeout(scanBatchTimer); scanBatchTimer = 0; scanKnownPaths = null;
+            const addedDuringScan = scanAddedPaths;
+            const playingPath = app.playlist[app.currentTrackIndex]?.path;
+            activeScans = Math.max(0, activeScans - 1);
+            if (!activeScans) app.loadingIndicator.style.display = 'none';
+            const newPlaylist = Array.isArray(data) ? data : (data.tracks || []);
+            const folderPath = Array.isArray(data) ? null : (data.folderPath || null);
+            const scannedMap = new Map();
+            for (let i = 0; i < newPlaylist.length; i++) scannedMap.set(newPlaylist[i].path, newPlaylist[i]);
+            // 仅移除本次扫描目录内已删除文件；扫描失败时保留原曲目
+            const folderKey = folderPath && !data.failed
+                ? String(app.normalizePathForCompare(folderPath) || '').replace(/\/+$/, '') + '/'
+                : null;
+            const insideFolder = (p) => Boolean(folderKey) && String(app.normalizePathForCompare(p) || '').startsWith(folderKey);
+            const updatedPlaylist = [], handledPaths = new Set(), appended = new Map();
+            for (const track of app.playlist) {
+                if (addedDuringScan?.has(track.path) && scannedMap.has(track.path)) {
+                    appended.set(track.path, track);
+                    addedDuringScan.delete(track.path);
+                    continue;
+                }
+                if (scannedMap.has(track.path)) {
+                    Object.assign(track, scannedMap.get(track.path));
+                    updatedPlaylist.push(track);
+                    handledPaths.add(track.path);
+                } else if (!insideFolder(track.path)) {
+                    updatedPlaylist.push(track);
+                }
+            }
+
+            // Add brand-new tracks that weren't in the existing playlist
+            for (const track of newPlaylist) {
+                if (!handledPaths.has(track.path)) {
+                    const early = appended.get(track.path);
+                    updatedPlaylist.push(early ? Object.assign(early, track) : track);
+                }
+            }
+
+            if (scanAddedPaths && !scanAddedPaths.size) scanAddedPaths = null;
+            app.playlist = updatedPlaylist;
+            if (playingPath) {
+                const at = updatedPlaylist.findIndex(t => t.path === playingPath);
+                if (at !== -1) app.currentTrackIndex = at;
+            }
+            app.renderPlaylist(); app.renderSidebarContent(app.currentSidebarView);
+            app.saveLibrary();
+        }));
+        if (app.api?.onThemeUpdated) {
+            trackIpc(app.api.onThemeUpdated((theme) => app.applyTheme(theme)));
+        }
+        trackIpc(app.api.onMusicControl((command) => {
+            console.log('[Music] Received music-control command:', command);
+            if (command === 'play') app.playTrack();
+            else if (command === 'pause') app.pauseTrack();
+            else if (command === 'next') app.nextTrack();
+            else if (command === 'previous') app.prevTrack();
+        }));
+
+        // --- 处理从主进程发来的 "点歌" 命令 ---
+        // 新协议传递 { track, stageMode }；共享消费函数仍兼容旧的纯 track 格式。
+        trackIpc(app.api.onMusicSetTrack((playbackRequest) => {
+            const track = playbackRequest?.track || playbackRequest;
+            console.log(
+                '[Music] Received music-set-track:',
+                track?.title,
+                track?.path,
+                playbackRequest?.stageMode || 'regular'
+            );
+            void app.playRequestedTrack(playbackRequest);
+        }));
+        return () => {
+            while (disposers.length) {
+                const dispose = disposers.pop();
+                try { dispose(); } catch (_) {}
+            }
+        };
+    };
+
+    // 换歌时清掉上一首的进度样本，免得新歌第一次状态被当成「在往前走」。
+    app.resetEngineProgress = () => { app.lastEngineProgress = null; };
+    app.updateUIWithState = (state, options = {}) => {
+        if (!state) return;
+        app.syncOutputFallback?.(state);
+        // 切歌加载期间引擎报的还是上一首（或已停止）的状态，写进界面会让进度条和按钮乱跳。
+        if (app.isTrackLoading && !options.force) return;
+        // 引擎重启过（主进程会自动拉起）：里面已经没有歌了。记下来，再按播放就重新加载这首，
+        // 而不是对着空引擎发「播放」、一直报播放失败。
+        if ('file_path' in state && !state.file_path && !state.is_loading && app.engineTrackPath) app.engineTrackPath = null;
+        app.lastKnownCurrentTime = state.current_time; app.lastKnownDuration = state.duration;
+        app.lastStateUpdateTime = Date.now();
+        app.syncMediaPosition?.();
+        const uic = app.updateUIWithState._c || (app.updateUIWithState._c = { w: '', cur: '', dur: '', lufsOn: false, lufs: '', dyn: '', dynOn: false });
+        if (!app.lastEngineProgress) { uic.w = ''; uic.cur = ''; uic.dur = ''; }
+        if (app.dragInProgress) {
+            uic.w = ''; uic.cur = '';
+        } else if (state.duration > 0) {
+            const widthStr = `${((state.current_time / state.duration) * 100).toFixed(2)}%`;
+            if (widthStr !== uic.w) { uic.w = widthStr; app.progress.style.width = widthStr; }
+            const curText = app.formatTime(state.current_time);
+            if (curText !== uic.cur) { uic.cur = curText; app.currentTimeEl.textContent = curText; }
+            const durText = app.formatTime(state.duration);
+            if (durText !== uic.dur) { uic.dur = durText; app.durationEl.textContent = durText; }
+        }
+        // 引擎的 is_playing 只在输出流建好之后才为真：刚发出播放、或者引擎重建输出流的那段时间，
+        // 它会报“未播放”，可声音其实马上就来（或者一直在响）。所以“在不在播”要结合进度看：
+        // 没有明确报告已暂停、且进度确实在往前走，就算在播。
+        const nowMs = Date.now();
+        const prev = app.lastEngineProgress;
+        app.lastEngineProgress = { time: state.current_time, at: nowMs };
+        let advancing = false;
+        if (prev && nowMs - prev.at < 3000) {
+            const moved = state.current_time - prev.time;
+            // 跳转造成的大幅位移不算“在播”
+            advancing = moved > 0.02 && moved < (nowMs - prev.at) / 1000 + 1;
+        }
+        // 引擎推送的状态带指令序号确认过（options.confirmed），不需要靠进度推断，也不需要防抖。
+        const enginePlaying = options.confirmed
+            ? state.is_playing === true
+            : state.is_playing === true || (state.is_paused !== true && advancing);
+        if (enginePlaying === app.isPlaying) {
+            app.stateMismatchPolls = 0;
+            if (enginePlaying === app.expectedPlayingState) app.isChangingState = false;
+        } else if (options.confirmed) {
+            app.stateMismatchPolls = 0;
+            app.isChangingState = false;
+            app.playIntent = enginePlaying;
+            app.applyPlayingUi(enginePlaying);
+            if (app.isPlaying) app.startStatePolling(); else app.stopStatePolling();
+        } else if (options.force) {
+            app.stateMismatchPolls = 0;
+            // 刚加载好的曲目一定是停止状态；用户想播放时由 loadTrack 接着发播放指令，这里不改按钮。
+            if (!app.playIntent) {
+                app.playIntent = enginePlaying;
+                app.applyPlayingUi(enginePlaying);
+                if (app.isPlaying) app.startStatePolling(); else app.stopStatePolling();
+            }
+        } else {
+            // 刚发过指令：给引擎留出执行时间（建输出流可能要几秒），期间不拿旧状态去翻按钮。
+            const grace = app.expectedPlayingState ? 5000 : 1500;
+            const waitingForCommand = app.isChangingState && nowMs - (app.lastCommandTime || 0) < grace;
+            // 平时也要连续两次查询都不一致才认为状态真的变了。
+            if (!waitingForCommand && (app.stateMismatchPolls = (app.stateMismatchPolls || 0) + 1) >= 2) {
+                app.stateMismatchPolls = 0;
+                app.isChangingState = false;
+                app.playIntent = enginePlaying;
+                app.applyPlayingUi(enginePlaying);
+                if (app.isPlaying) app.startStatePolling(); else app.stopStatePolling();
+            }
+        }
+        if (!app.isTrackLoading) app.publishCapsuleState?.();
+        if (state.loudness_info) {
+            if (!uic.lufsOn) { uic.lufsOn = true; app.loudnessInfo.style.display = 'block'; }
+            const lufsText = state.loudness_info.current_lufs.toFixed(1);
+            if (lufsText !== uic.lufs) { uic.lufs = lufsText; app.loudnessCurrentLufs.textContent = lufsText; }
+        }
+        if (state.dynamic_loudness_factor !== undefined) {
+            const factorText = state.dynamic_loudness_factor.toFixed(2) + 'x';
+            if (factorText !== uic.dyn) { uic.dyn = factorText; app.dynamicLoudnessFactor.textContent = factorText; }
+            // 引擎报上来之前不显示「补偿：--」这种占位
+            if (!uic.dynOn) { uic.dynOn = true; const info = app.dynamicLoudnessFactor.parentElement; if (info?.hidden) info.hidden = false; }
+        }
+        if (app.wnpAdapter) app.wnpAdapter.sendUpdate();
+    };
+
+    const syncInitialSettings = (initialState) => {
+        if (!initialState?.state) return;
+        const s = initialState.state;
+        app.currentDeviceId = s.device_id; app.useWasapiExclusive = s.exclusive_mode;
+        app.deviceSelect.value = s.device_id === null ? 'default' : s.device_id;
+        app.wasapiSwitch._programmaticUpdate = true; app.wasapiSwitch.checked = s.exclusive_mode;
+        Promise.resolve().then(() => app.wasapiSwitch._programmaticUpdate = false);
+        app.syncOutputFallback?.(s);
+        if (s.eq_enabled !== undefined) {
+            app.eqEnabled = s.eq_enabled; app.eqSwitch._programmaticUpdate = true;
+            app.eqSwitch.checked = s.eq_enabled;
+            app.updateEqSectionState();
+            Promise.resolve().then(() => app.eqSwitch._programmaticUpdate = false);
+        }
+        if (s.eq_type !== undefined) {
+            app.eqTypeSelect.value = s.eq_type;
+            app.firTapsSelect.style.display = s.eq_type === 'FIR' ? 'block' : 'none';
+        }
+        if (s.fir_taps !== undefined) app.firTapsSelect.value = String(s.fir_taps);
+        // 同步守卫标记：引擎启动已按 settings 应用 EQ，避免首次拖动频段滑块时重发
+        app._syncedEqType = app.eqTypeSelect.value;
+        app._syncedFirTaps = parseInt(app.firTapsSelect.value, 10) || 1023;
+        if (s.dither_enabled !== undefined) {
+            app.ditherSwitch._programmaticUpdate = true; app.ditherSwitch.checked = s.dither_enabled;
+            app.syncDitherSection();
+            Promise.resolve().then(() => app.ditherSwitch._programmaticUpdate = false);
+        }
+        if (s.output_bits !== undefined) {
+            app.outputBits = s.output_bits;
+            app.outputBitsSelect.value = String(s.output_bits);
+        }
+        if (s.noise_shaper_curve !== undefined) {
+            app.noiseShaperCurve = s.noise_shaper_curve;
+            app.noiseShaperCurveSelect.value = s.noise_shaper_curve;
+        }
+        const isRg = s.loudness_mode === 'replaygain_track' || s.loudness_mode === 'replaygain_album';
+        app.replaygainSwitch._programmaticUpdate = true; app.replaygainSwitch.checked = isRg;
+        Promise.resolve().then(() => app.replaygainSwitch._programmaticUpdate = false);
+        if (s.eq_bands) {
+            for (const [b, g] of Object.entries(s.eq_bands)) {
+                const slider = document.getElementById(`eq-${b}`);
+                if (slider) slider.value = g; app.eqBands[b] = g;
+            }
+        }
+        if (s.target_samplerate !== undefined) app.targetUpsamplingRate = s.target_samplerate || 0;
+        app.upsamplingSelect.value = app.targetUpsamplingRate;
+        if (s.resample_quality !== undefined) app.resampleQualitySelect.value = s.resample_quality;
+        if (s.use_cache !== undefined) {
+            app.resampleCacheSwitch._programmaticUpdate = true; app.resampleCacheSwitch.checked = s.use_cache;
+            Promise.resolve().then(() => app.resampleCacheSwitch._programmaticUpdate = false);
+        }
+        if (s.preemptive_resample !== undefined) {
+            app.preemptiveResampleSwitch._programmaticUpdate = true; app.preemptiveResampleSwitch.checked = s.preemptive_resample;
+            Promise.resolve().then(() => app.preemptiveResampleSwitch._programmaticUpdate = false);
+        }
+
+        // Restore missing effects settings (Structural Fix)
+        // 引擎启动时已经按本机设置生效并在 initialState 中返回，这里只回填界面状态，
+        // 仅当旧版 loudness_mode 别名被归一时才写回引擎，避免每次打开重复发 4 轮 HTTP 与写盘。
+        if (s.loudness_enabled !== undefined) {
+            app.loudnessEnabled = s.loudness_enabled;
+            app.loudnessSwitch.checked = s.loudness_enabled;
+            // 「专辑」和「流媒体」两档已并掉：引擎里专辑就是按专辑标签，流媒体和单曲实测一样。
+            app.loudnessMode = normalizeLoudnessMode(s.loudness_mode);
+            app.loudnessModeSelect.value = app.loudnessMode;
+            app.targetLufs = s.target_lufs;
+            app.loudnessLufsSlider.value = s.target_lufs;
+            app.loudnessPreampDb = s.preamp_db;
+            app.loudnessPreampSlider.value = s.preamp_db;
+            app.updateLoudnessLufsDisplay();
+            app.updateLoudnessPreampDisplay();
+            if (app.loudnessMode !== s.loudness_mode) app.updateLoudnessSettings();
+        }
+        if (s.saturation_enabled !== undefined) {
+            app.saturationEnabled = s.saturation_enabled;
+            app.saturationSwitch.checked = s.saturation_enabled;
+            app.saturationDrive = s.saturation_drive;
+            app.saturationDriveSlider.value = s.saturation_drive * 100;
+            app.saturationMix = s.saturation_mix;
+            app.saturationMixSlider.value = s.saturation_mix * 100;
+            app.updateSaturationDriveDisplay();
+            app.updateSaturationMixDisplay();
+        }
+        if (s.crossfeed_enabled !== undefined) {
+            app.crossfeedEnabled = s.crossfeed_enabled;
+            app.crossfeedSwitch.checked = s.crossfeed_enabled;
+            app.crossfeedMix = s.crossfeed_mix;
+            app.crossfeedMixSlider.value = s.crossfeed_mix * 100;
+            app.updateCrossfeedMixDisplay();
+        }
+        if (s.dynamic_loudness_enabled !== undefined) {
+            app.dynamicLoudnessEnabled = s.dynamic_loudness_enabled;
+            app.dynamicLoudnessSwitch.checked = s.dynamic_loudness_enabled;
+            app.dynamicLoudnessStrength = s.dynamic_loudness_strength;
+            app.dynamicLoudnessStrengthSlider.value = s.dynamic_loudness_strength * 100;
+            app.updateDynamicLoudnessStrengthDisplay();
+        }
+        // 旧引擎不认识 crossfade_ms：没有这个字段就不显示，免得开关点了没反应
+        const crossfadeBlock = document.getElementById('crossfade-section');
+        if (crossfadeBlock) crossfadeBlock.style.display = s.crossfade_ms === undefined ? 'none' : '';
+        if (s.crossfade_ms !== undefined && app.crossfadeSelect) {
+            const ms = String(s.crossfade_ms);
+            const opts = app.crossfadeSelect.options;
+            let found = false;
+            for (let i = 0; i < opts.length; i += 1) if (opts[i].value === ms) { found = true; break; }
+            app.crossfadeSelect.value = found ? ms : '0';
+        }
+    };
+
+    app.setPlayMode = (modeOrIndex) => {
+        const requestedIndex = typeof modeOrIndex === 'string'
+            ? app.playModes.indexOf(modeOrIndex)
+            : Number(modeOrIndex);
+        app.currentPlayMode = Number.isInteger(requestedIndex) && requestedIndex >= 0
+            ? requestedIndex % app.playModes.length
+            : 0;
+        localStorage.setItem(PLAY_MODE_STORAGE_KEY, app.playModes[app.currentPlayMode]);
+        app.updateModeButton();
+        if (app.wnpAdapter) app.wnpAdapter.sendUpdate();
+        app.refreshPreload?.();
+    };
+
+    app.updateModeButton = () => {
+        const mode = app.playModes[app.currentPlayMode];
+        let svg = '';
+        if (mode === 'repeat') svg = '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>';
+        else if (mode === 'repeat-one') svg = '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path><path d="M11 10h1v4"></path></svg>';
+        else svg = '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>';
+        const label = mode === 'repeat' ? '列表循环' : (mode === 'repeat-one' ? '单曲循环' : '随机播放');
+        app.modeBtn.innerHTML = svg;
+        app.modeBtn.title = label;
+        app.modeBtn.setAttribute('aria-label', label);
+        app.modeBtn.classList.toggle('active', mode !== 'repeat');
+    };
+
+    // 从当前 DOM slider 读取频段增益，作为持久化载荷（回填后 app.eqBands 已同步）
+    const eqSliderEls = new Map();
+    app.buildEqBandsPayload = () => {
+        const bands = {};
+        for (const band in app.eqBands) {
+            let slider = eqSliderEls.get(band);
+            if (!slider || !slider.isConnected) {
+                slider = document.getElementById(`eq-${band}`);
+                if (slider) eqSliderEls.set(band, slider);
+            }
+            bands[band] = slider ? parseInt(slider.value, 10) : app.eqBands[band];
+        }
+        return bands;
+    };
+
+    app.saveSettings = () => {
+        if (app.saveSettingsTimer) clearTimeout(app.saveSettingsTimer);
+        app.saveSettingsTimer = setTimeout(() => {
+            if (app.api?.saveMusicSettings) {
+                app.api.saveMusicSettings({
+                    settings: {
+                        volume: parseFloat(app.volumeSlider.value),
+                        target_samplerate: app.targetUpsamplingRate,
+                        loudness_enabled: app.loudnessEnabled,
+                        loudness_mode: app.loudnessMode,
+                        target_lufs: app.targetLufs,
+                        preamp_db: app.loudnessPreampDb,
+                        saturation_enabled: app.saturationEnabled,
+                        saturation_drive: app.saturationDrive,
+                        saturation_mix: app.saturationMix,
+                        crossfeed_enabled: app.crossfeedEnabled,
+                        crossfeed_mix: app.crossfeedMix,
+                        dynamic_loudness_enabled: app.dynamicLoudnessEnabled,
+                        dynamic_loudness_strength: app.dynamicLoudnessStrength,
+                        crossfade_ms: parseInt(app.crossfadeSelect?.value, 10) || 0,
+                        eq_type: app.eqTypeSelect?.value || 'IIR',
+                        eq_enabled: app.eqSwitch?.checked ?? false,
+                        eq_bands: app.buildEqBandsPayload(),
+                        fir_taps: parseInt(app.firTapsSelect?.value, 10) || 1023,
+                        dither_enabled: app.ditherSwitch?.checked ?? true,
+                        output_bits: parseInt(app.outputBitsSelect?.value, 10) || 24,
+                        noise_shaper_curve: app.noiseShaperCurveSelect?.value || 'Lipshitz5',
+                        resample_quality: app.resampleQualitySelect?.value || 'hq',
+                        use_cache: app.resampleCacheSwitch?.checked ?? false,
+                        preemptive_resample: app.preemptiveResampleSwitch?.checked ?? false
+                    }
+                });
+            }
+        }, 1000);
+    };
+
+    // 启动中途出错就别让开窗底色层继续盖着；错误照常往外抛
+    init().catch((error) => { window.MusicIntroLib?.dropCover?.(); throw error; });
 });

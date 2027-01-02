@@ -1,7 +1,10 @@
 // Flowlockmodules/flowlock-integration.js
 // Flowlock模块集成脚本 - 负责初始化和事件监听
+// 心流的会话与心跳在主进程（modules/services/flowlockService.js）；这里只接标题栏的启停入口与快捷键。
 
-console.log('[Flowlock Integration] Loading integration script...');
+console.log('[Flowlock Integration] Loading integration script (multi-session)...');
+let chatManagerProvider = null;
+const mainChatSnapshot = () => window.VCPMainChatState?.snapshot?.() || { selectedItem: null, topicId: null };
 
 /**
  * 初始化Flowlock模块
@@ -15,38 +18,20 @@ function initializeFlowlock() {
         return;
     }
 
-    // 获取handleContinueWriting函数的引用
-    // 需要从event-listeners.js中导出或通过其他方式访问
-    const handleContinueWriting = window.handleContinueWriting || function(prompt) {
-        console.warn('[Flowlock Integration] handleContinueWriting not found, using fallback');
-        // 调用续写逻辑
-        if (window.electronAPI && window.electronAPI.triggerContinueWriting) {
-            return window.electronAPI.triggerContinueWriting(prompt);
-        }
-    };
+    const electronAPI = window.electronAPI || (window.chatAPI);
 
-    // 初始化flowlockManager
-    // 注意：currentSelectedItem和currentTopicId在renderer.js中定义，通过window对象访问
+    // 初始化flowlockManager：订阅主进程的显示事件并取一份现状
     window.flowlockManager.initialize({
-        electronAPI: window.electronAPI,
+        electronAPI: electronAPI,
         uiHelper: window.uiHelperFunctions,
-        currentSelectedItemRef: {
-            get: () => {
-                // 从renderer.js的作用域获取当前选中项
-                // renderer.js已经将这些变量暴露到window对象
-                return window.currentSelectedItem;
-            }
-        },
-        currentTopicIdRef: {
-            get: () => {
-                // 从renderer.js的作用域获取当前话题ID
-                return window.currentTopicId;
-            }
-        },
-        handleContinueWriting: handleContinueWriting
     });
 
-    console.log('[Flowlock Integration] Flowlock module initialized successfully.');
+    console.log('[Flowlock Integration] Flowlock module initialized successfully (multi-session).');
+}
+
+/** 心流锁只作用于助手的话题；没有选中时不处理，群聊没有对应的助手配置，启动后只会连续失败 */
+function isAgentTopic(item, topicId) {
+    return item?.type === 'agent' && Boolean(item.id && topicId);
 }
 
 /**
@@ -62,92 +47,51 @@ function setupFlowlockInteractions() {
     // 右键菜单 - 启动/停止心流锁
     chatNameElement.addEventListener('contextmenu', async (e) => {
         if (!window.flowlockManager) return;
-        
-        e.preventDefault();
-        
-        const state = window.flowlockManager.getState();
-        const currentItem = window.currentSelectedItem;
-        const currentTopic = window.currentTopicId;
 
-        if (!currentItem || !currentItem.id || !currentTopic) {
-            if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
+        e.preventDefault();
+
+        const { selectedItem: currentItem, topicId: currentTopic } = mainChatSnapshot();
+
+        if (!isAgentTopic(currentItem, currentTopic)) {
+            if (window.uiHelperFunctions?.showToastNotification) {
                 window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
             }
             return;
         }
 
-        // 如果已经激活，则停止心流锁
-        if (state.isActive) {
-            await window.flowlockManager.stop();
+        // 如果该 Agent 已经激活，则停止
+        if (window.flowlockManager.isAgentLocked(currentItem.id)) {
+            await window.flowlockManager.stop(currentItem.id);
         } else {
             // 启动心流锁（不立即续写）
-            await window.flowlockManager.start(currentItem.id, currentTopic, false);
+            await window.flowlockManager.start(currentItem.id, currentTopic, { startImmediately: false });
         }
     });
 
     // 中键点击 - 启动并立即续写 / 停止
     chatNameElement.addEventListener('mousedown', async (e) => {
         if (e.button !== 1) return; // 只处理中键
-        
+
         e.preventDefault();
         e.stopPropagation();
 
         if (!window.flowlockManager) return;
 
-        const state = window.flowlockManager.getState();
-        const currentItem = window.currentSelectedItem;
-        const currentTopic = window.currentTopicId;
+        const { selectedItem: currentItem, topicId: currentTopic } = mainChatSnapshot();
 
-        if (state.isActive) {
+        if (!isAgentTopic(currentItem, currentTopic)) {
+            if (window.uiHelperFunctions?.showToastNotification) {
+                window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
+            }
+            return;
+        }
+
+        if (window.flowlockManager.isAgentLocked(currentItem.id)) {
             // 如果已激活，则停止
-            await window.flowlockManager.stop();
+            await window.flowlockManager.stop(currentItem.id);
         } else {
-            // 如果未激活，则启动并立即续写
-            if (!currentItem || !currentItem.id || !currentTopic) {
-                if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                    window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
-                }
-                return;
-            }
-
-            // 启动心流锁
-            await window.flowlockManager.start(currentItem.id, currentTopic, false);
-            
-            // 立即触发一次续写 - 直接模拟 Ctrl+D 快捷键
-            console.log('[Flowlock] Middle click: checking handleContinueWriting availability...');
-            console.log('[Flowlock] window.handleContinueWriting exists:', !!window.handleContinueWriting);
-            
-            if (window.handleContinueWriting && typeof window.handleContinueWriting === 'function') {
-                console.log('[Flowlock] Middle click: triggering immediate continue writing...');
-                
-                // 触发心跳动画
-                const chatNameElement = document.getElementById('currentChatAgentName');
-                if (chatNameElement) {
-                    chatNameElement.classList.add('flowlock-heartbeat');
-                    // 动画结束后移除类
-                    setTimeout(() => {
-                        chatNameElement.classList.remove('flowlock-heartbeat');
-                    }, 800);
-                }
-                
-                // 使用setTimeout确保在下一个事件循环中执行
-                setTimeout(async () => {
-                    try {
-                        await window.handleContinueWriting('');
-                        console.log('[Flowlock] Immediate continue writing triggered successfully');
-                    } catch (error) {
-                        console.error('[Flowlock] Immediate continue writing failed:', error);
-                        if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                            window.uiHelperFunctions.showToastNotification('立即续写失败: ' + error.message, 'error');
-                        }
-                    }
-                }, 300);
-            } else {
-                console.error('[Flowlock] handleContinueWriting not available!');
-                if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                    window.uiHelperFunctions.showToastNotification('续写功能未就绪', 'error');
-                }
-            }
+            // 启动心流锁并立即续写
+            await window.flowlockManager.start(currentItem.id, currentTopic, { startImmediately: true });
         }
     });
 
@@ -162,63 +106,24 @@ function setupFlowlockShortcuts() {
         // Command/Ctrl + G - 启动心流锁并立即续写 / 停止心流锁
         if ((e.metaKey || e.ctrlKey) && e.key === 'g') {
             e.preventDefault();
-            
+
             if (!window.flowlockManager) return;
-            
-            const state = window.flowlockManager.getState();
-            const currentItem = window.currentSelectedItem;
-            const currentTopic = window.currentTopicId;
-            
-            if (state.isActive) {
+
+            const { selectedItem: currentItem, topicId: currentTopic } = mainChatSnapshot();
+
+            if (!isAgentTopic(currentItem, currentTopic)) {
+                if (window.uiHelperFunctions?.showToastNotification) {
+                    window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
+                }
+                return;
+            }
+
+            if (window.flowlockManager.isAgentLocked(currentItem.id)) {
                 // 如果已激活，则停止
-                await window.flowlockManager.stop();
+                await window.flowlockManager.stop(currentItem.id);
             } else {
-                // 如果未激活，则启动并立即触发续写
-                if (!currentItem || !currentItem.id || !currentTopic) {
-                    if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                        window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');
-                    }
-                    return;
-                }
-                
-                // 启动心流锁
-                await window.flowlockManager.start(currentItem.id, currentTopic, false);
-                
-                // 立即触发一次续写 - 直接模拟 Ctrl+D 快捷键
-                console.log('[Flowlock] Ctrl/Cmd+G: checking handleContinueWriting availability...');
-                console.log('[Flowlock] window.handleContinueWriting exists:', !!window.handleContinueWriting);
-                
-                if (window.handleContinueWriting && typeof window.handleContinueWriting === 'function') {
-                    console.log('[Flowlock] Ctrl/Cmd+G: triggering immediate continue writing...');
-                    
-                    // 触发心跳动画
-                    const chatNameElement = document.getElementById('currentChatAgentName');
-                    if (chatNameElement) {
-                        chatNameElement.classList.add('flowlock-heartbeat');
-                        // 动画结束后移除类
-                        setTimeout(() => {
-                            chatNameElement.classList.remove('flowlock-heartbeat');
-                        }, 800);
-                    }
-                    
-                    // 使用setTimeout确保在下一个事件循环中执行
-                    setTimeout(async () => {
-                        try {
-                            await window.handleContinueWriting('');
-                            console.log('[Flowlock] Ctrl/Cmd+G continue writing triggered successfully');
-                        } catch (error) {
-                            console.error('[Flowlock] Ctrl/Cmd+G continue writing failed:', error);
-                            if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                                window.uiHelperFunctions.showToastNotification('立即续写失败: ' + error.message, 'error');
-                            }
-                        }
-                    }, 300);
-                } else {
-                    console.error('[Flowlock] handleContinueWriting not available!');
-                    if (window.uiHelperFunctions && window.uiHelperFunctions.showToastNotification) {
-                        window.uiHelperFunctions.showToastNotification('续写功能未就绪', 'error');
-                    }
-                }
+                // 启动心流锁并立即续写
+                await window.flowlockManager.start(currentItem.id, currentTopic, { startImmediately: true });
             }
         }
     });
@@ -227,27 +132,32 @@ function setupFlowlockShortcuts() {
 }
 
 /**
- * 监听VCP流事件，在消息完成后触发续写
- * 注意：实际的监听逻辑已经集成到 renderer.js 的 onVCPStreamEvent 中
- * 这个函数保留用于日志记录
- */
-function setupFlowlockStreamListener() {
-    // 流事件监听已经在 renderer.js 中的 onVCPStreamEvent 的 case 'end' 部分处理
-    // 不需要在这里包装或修改 electronAPI.onVCPStreamEvent
-    console.log('[Flowlock Integration] Stream listener already integrated in renderer.js');
-}
-
-/**
  * 主初始化函数
  */
-function initializeFlowlockIntegration() {
+function initializeFlowlockIntegration(dependencies = {}) {
     try {
+        const provider = dependencies.chatManager;
+        if (!provider || typeof provider.loadChatHistory !== 'function' || provider.isReady?.() === false) {
+            throw new TypeError('Flowlock integration requires a ready ChatManager provider.');
+        }
+        if (chatManagerProvider && chatManagerProvider !== provider) {
+            throw new Error('Flowlock ChatManager provider is already registered.');
+        }
+        chatManagerProvider = provider;
         initializeFlowlock();
         setupFlowlockInteractions();
         setupFlowlockShortcuts();
-        setupFlowlockStreamListener();
-        
-        console.log('[Flowlock Integration] Full integration complete.');
+
+        // 页面卸载时清理
+        const cleanup = () => {
+            if (window.flowlockManager) {
+                window.flowlockManager.cleanup();
+            }
+        };
+        if (dependencies.listenerOwner?.add) dependencies.listenerOwner.add(window, 'beforeunload', cleanup, { once: true });
+        else window.addEventListener('beforeunload', cleanup, { once: true });
+
+        console.log('[Flowlock Integration] Full integration complete (multi-session).');
     } catch (error) {
         console.error('[Flowlock Integration] Initialization failed:', error);
     }
@@ -256,4 +166,4 @@ function initializeFlowlockIntegration() {
 // 导出到全局作用域
 window.initializeFlowlockIntegration = initializeFlowlockIntegration;
 
-console.log('[Flowlock Integration] Integration script loaded.');
+console.log('[Flowlock Integration] Integration script loaded (multi-session).');

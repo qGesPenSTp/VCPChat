@@ -2,10 +2,68 @@
 
 const { ipcMain, BrowserWindow, dialog } = require('electron');
 const path = require('path');
+const windowService = require('../services/windowService');
+const WINDOW_APP_IDS = require('../services/windowAppIds');
+const { PRELOAD_ROLES, resolveProjectPreload } = require('../services/preloadPaths');
 // express is now lazy-loaded
 
 let diceWindow = null;
 let diceServer = null;
+
+// AI 可选择的主题和“骰子魔法”必须在主进程边界校验，避免任意资源路径或
+// 极端物理参数进入渲染进程。
+const ALLOWED_DICE_THEMES = new Set([
+    'default',
+    'gemstone',
+    'rock',
+    'rust',
+    'smooth',
+    'blueGreenMetal',
+    'diceOfRolling',
+    'gemstoneMarble',
+    'wooden',
+]);
+
+const ALLOWED_DICE_MAGIC = new Set([
+    'normal',
+    'moon',
+    'storm',
+    'lead',
+    'bounce',
+]);
+
+const DICE_PHYSICS_LIMITS = Object.freeze({
+    gravity: [0.15, 2.5],
+    mass: [0.25, 6],
+    friction: [0.05, 1],
+    restitution: [0, 0.95],
+    linearDamping: [0.05, 0.9],
+    angularDamping: [0.05, 0.9],
+    spinForce: [1, 18],
+    throwForce: [1, 10],
+    startingHeight: [3, 14],
+    settleTimeout: [2500, 10000],
+});
+
+function sanitizeDicePhysics(physics) {
+    if (!physics || typeof physics !== 'object' || Array.isArray(physics)) {
+        return {};
+    }
+
+    return Object.entries(DICE_PHYSICS_LIMITS).reduce((safePhysics, [key, [min, max]]) => {
+        const value = Number(physics[key]);
+        if (Number.isFinite(value)) {
+            safePhysics[key] = Math.min(max, Math.max(min, value));
+        }
+        return safePhysics;
+    }, {});
+}
+
+function sanitizeDiceColor(color) {
+    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color.trim())
+        ? color.trim()
+        : undefined;
+}
 
 // --- Dice Server and Window Creation ---
 function startDiceServer(projectRoot) {
@@ -57,9 +115,12 @@ async function createOrFocusDiceWindow(projectRoot) {
         minWidth: 300,
         minHeight: 400,
         title: '超级骰子',
+        frame: false,
+        backgroundColor: '#100c1c',
         modal: false,
         webPreferences: {
-            preload: path.join(projectRoot, 'preload.js'),
+            preload: resolveProjectPreload(projectRoot, PRELOAD_ROLES.UTILITY),
+            sandbox: false, // preloads/* 需要 require 本地模块，见 preloads/README.md
             contextIsolation: true,
             nodeIntegration: false,
             devTools: true
@@ -70,6 +131,7 @@ async function createOrFocusDiceWindow(projectRoot) {
 
     // Load the dice page from our local web server
     diceWindow.loadURL('http://localhost:6677/dice.html');
+    windowService.attachWindow(WINDOW_APP_IDS.DICE, diceWindow);
     
     diceWindow.setMenu(null);
 
@@ -87,14 +149,31 @@ async function createOrFocusDiceWindow(projectRoot) {
 }
 
 // --- Dice Control Handler ---
-async function handleDiceControl(args) {
-    const { notation, themecolor } = args;
-    console.log(`[DiceControl] Received command: roll, Notation: ${notation}, ThemeColor: ${themecolor}`);
+async function handleDiceControl(args = {}) {
+    const {
+        notation,
+        themecolor,
+        theme,
+        magic,
+        physics,
+    } = args;
 
-    const options = {};
-    if (themecolor) {
-        options.themeColor = themecolor;
-    }
+    const safeThemeColor = sanitizeDiceColor(themecolor);
+    const safeTheme = ALLOWED_DICE_THEMES.has(theme) ? theme : undefined;
+    const safeMagic = ALLOWED_DICE_MAGIC.has(magic) ? magic : 'normal';
+    const safePhysics = sanitizeDicePhysics(physics);
+
+    console.log(
+        `[DiceControl] Received roll: notation=${notation}, theme=${safeTheme || 'current'}, `
+        + `magic=${safeMagic}, color=${safeThemeColor || 'default'}`,
+    );
+
+    const options = {
+        magic: safeMagic,
+        physics: safePhysics,
+    };
+    if (safeThemeColor) options.themeColor = safeThemeColor;
+    if (safeTheme) options.theme = safeTheme;
 
     try {
         // We need projectRoot to create the window if it doesn't exist.
@@ -103,14 +182,10 @@ async function handleDiceControl(args) {
         await createOrFocusDiceWindow(projectRoot);
 
         if (diceWindow && !diceWindow.isDestroyed()) {
-            await new Promise(resolve => {
-                ipcMain.once('dice-module-ready', (event) => {
-                    if (event.sender === diceWindow.webContents) resolve();
-                });
-                // A simple check to see if it's already loaded
-                if (diceWindow.webContents.getURL().startsWith('http')) resolve();
-            });
-
+            await windowService.ensureReady(WINDOW_APP_IDS.DICE, {
+                focus: false,
+                timeoutMs: 10000,
+            }).catch(() => diceWindow);
             diceWindow.webContents.send('roll-dice', notation, options);
 
             return new Promise((resolve) => {
@@ -171,6 +246,7 @@ function stopDiceServer() {
 module.exports = {
     initialize,
     handleDiceControl,
+    createOrFocusDiceWindow,
     stopDiceServer,
     getDiceWindow: () => diceWindow
 };

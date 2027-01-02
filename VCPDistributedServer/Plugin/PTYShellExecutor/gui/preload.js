@@ -34,7 +34,8 @@ contextBridge.exposeInMainWorld('shellAPI', {
      * 发送原始按键输入到 PTY（用于终端直接输入模式）
      * @param {string} data - 原始按键数据
      */
-    sendInput: (data) => ipcRenderer.send('shell-input', data),
+    // 协议应答不参加按键排队。
+    sendInput: (data, protocol) => ipcRenderer.send('shell-input', data, protocol),
     
     /**
      * 发送完整命令到 PTY（用于输入框模式，会自动添加换行符）
@@ -80,10 +81,10 @@ contextBridge.exposeInMainWorld('shellAPI', {
     onClear: (callback) => ipcRenderer.on('shell-clear', () => callback()),
     
     /**
-     * 监听主题初始化/变化
+     * 监听主进程发布的权威主题状态。
      * @param {Function} callback - 回调函数
      */
-    onThemeInit: (callback) => ipcRenderer.on('theme-init', (event, data) => callback(data)),
+    onThemeState: (callback) => ipcRenderer.on('theme-state-updated', (event, data) => callback(data)),
     
     /**
      * 监听 PTY 状态变化

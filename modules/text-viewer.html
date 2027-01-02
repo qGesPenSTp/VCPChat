@@ -1,21 +1,32 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-ui-mode="next" data-vcp-text-viewer>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>文本阅读模式</title>
     <link rel="stylesheet" href="../styles/themes.css"> <!-- 引用主题样式 -->
     <link rel="stylesheet" href="../style.css"> <!-- 复用主项目的样式 -->
+    <link rel="stylesheet" href="../styles/messageRenderer.css">
     <link rel="stylesheet" href="../vendor/katex.min.css" crossorigin="anonymous">
     <script defer src="../vendor/katex.min.js" crossorigin="anonymous"></script>
     <script defer src="../vendor/auto-render.min.js" crossorigin="anonymous"></script>
     <!-- Highlight.js for syntax highlighting -->
     <link id="highlight-theme-style" rel="stylesheet" href="../vendor/atom-one-dark.min.css">
-    <!-- Anime.js for animations -->
+    <!-- Anime.js and Pixi.js for animations -->
     <script src="../vendor/anime.min.js"></script>
+    <script src="../vendor/pixi.min.js"></script>
+    <script src="../vendor/pixi-unsafe-eval.min.js"></script>
     <style>
-        /* Define CSS variables for dark theme (default) */
-        :root {
+        /* Paired color-scheme defaults: zero-specificity so the 6 themes that declare their own still win */
+        :where(body:not(.light-theme)) {
+            color-scheme: dark;
+        }
+        :where(body.light-theme) {
+            color-scheme: light;
+        }
+
+        /* Put derived viewer variables on body so body.light-theme overrides resolve dynamically */
+        body {
             --viewer-bg-color: var(--primary-bg);
             --viewer-primary-text: var(--primary-text);
             --viewer-message-bg-assistant: var(--tertiary-bg); /* 聊天区背景 */
@@ -26,50 +37,6 @@
             --viewer-code-bg-hover: var(--accent-bg);
             --viewer-button-active-bg: var(--accent-bg);
             --viewer-top-light-effect-bg: var(--shimmer-color-transparent); /* 使用主题中的透明闪烁色 */
-            --viewer-heading-color: var(--highlight-text); /* 新增：深色主题下的标题颜色 */
-
-            /* Tool Result Bubble Dark Theme */
-            --tool-result-bg: linear-gradient(145deg, #2b3a42, #3f5159);
-            --tool-result-border-color: rgba(255, 255, 255, 0.1);
-            --tool-result-text-color: #e0e0e0;
-            --tool-result-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-            --tool-result-header-border-color: rgba(255, 255, 255, 0.15);
-            --tool-result-name-color: #81d4fa;
-            --tool-result-name-bg: rgba(129, 212, 250, 0.1);
-            --tool-result-item-key-color: #90a4ae;
-            --tool-result-item-value-color: #cfd8dc;
-            --tool-result-item-link-color: #82b1ff;
-            --tool-result-item-strong-color: #ffd54f;
-            --tool-result-footer-color: #b0bec5;
-        }
-
-        /* Define CSS variables for light theme */
-        body.light-theme {
-            --viewer-bg-color: var(--primary-bg);
-            --viewer-primary-text: var(--primary-text);
-            --viewer-message-bg-assistant: var(--tertiary-bg);
-            --viewer-code-bg: var(--secondary-bg);
-            --viewer-code-text: var(--primary-text);
-            --viewer-inline-code-text: var(--highlight-text);
-            --viewer-button-text: var(--primary-text);
-            --viewer-code-bg-hover: var(--accent-bg);
-            --viewer-button-active-bg: var(--accent-bg);
-            --viewer-top-light-effect-bg: var(--shimmer-color-transparent); /* 使用主题中的透明闪烁色 */
-            --viewer-heading-color-light: var(--highlight-text); /* 新增：浅色主题下的标题颜色 */
-
-            /* Tool Result Bubble Light Theme */
-            --tool-result-bg: linear-gradient(145deg, #f4f6f8, #e8eaf0);
-            --tool-result-border-color: rgba(0, 0, 0, 0.1);
-            --tool-result-text-color: #333;
-            --tool-result-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-            --tool-result-header-border-color: rgba(0, 0, 0, 0.1);
-            --tool-result-name-color: #0277bd;
-            --tool-result-name-bg: rgba(2, 119, 189, 0.1);
-            --tool-result-item-key-color: #546e7a;
-            --tool-result-item-value-color: #263238;
-            --tool-result-item-link-color: #1976d2;
-            --tool-result-item-strong-color: #b8860b; /* DarkGoldenRod */
-            --tool-result-footer-color: #78909c;
         }
 
         .custom-quote-dark {
@@ -77,20 +44,6 @@
         }
         .custom-quote-light {
             color: var(--quoted-text); /* 使用主题中的引用文本颜色 */
-        }
-
-        /* Markdown headings */
-        h1, h2, h3, h4, h5, h6 {
-            color: var(--viewer-heading-color); /* Default blue for headings in dark theme */
-        }
-
-        body.light-theme h1,
-        body.light-theme h2,
-        body.light-theme h3,
-        body.light-theme h4,
-        body.light-theme h5,
-        body.light-theme h6 {
-            color: var(--viewer-heading-color-light); /* Blue for headings in light theme */
         }
 
         /* --- CRITICAL FIX for external stylesheet override --- */
@@ -101,76 +54,65 @@
         }
 
         body {
-            font-family: var(--font-family-sans-serif, sans-serif);
-            background-color: var(--viewer-bg-color);
-            color: var(--viewer-primary-text);
+            font-family: var(--vcp-chat-font-family, var(--vcp-appearance-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif));
+            background-color: var(--primary-bg);
+            color: var(--primary-text);
             padding: 50px 20px 80px 20px; /* Adjust top padding for the 40px fixed title bar */
             margin: 0;
             line-height: 1.6;
             box-sizing: border-box;
         }
-        .content-container {
-            /* --- Frosted Glass Effect --- */
-            background-color: var(--panel-bg);
-            backdrop-filter: blur(12px) saturate(150%);
-            -webkit-backdrop-filter: blur(12px) saturate(150%);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
-
-            color: var(--viewer-primary-text); /* Ensure text inside container is also readable */
-            padding: 20px; /* Increased padding */
-            border-radius: 12px; /* Increased border-radius */
-            margin-top: 15px; /* 调整向下移动的距离 */
+        .viewer-message-shell {
+            display: block;
+            width: 100%;
+            max-width: 1080px;
+            margin: 15px auto 0;
+            padding: 0;
+            font-size: calc(14px * var(--vcp-appearance-font-scale, 1));
+            line-height: 1.5;
+            content-visibility: visible;
+            contain-intrinsic-size: auto;
         }
-        /* Ensure pre/code blocks are styled similarly to the main app if possible */
-/* Override default pre for our custom theme */
-        pre {
-            background-color: rgba(42, 45, 53, 0.85); /* Bluish-dark background from chat.css */
-            color: var(--viewer-code-text);
-            padding: 1em;
-            border-radius: 8px; /* Rounded corners */
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            overflow-x: auto;
+        .viewer-message-shell .content-container.md-content {
+            width: 100%;
+            max-width: 100%;
+            margin: 0;
+            padding: 20px 26px;
+            border-radius: 12px;
+            border-bottom-left-radius: 12px;
+            box-sizing: border-box;
+            overflow: visible;
+        }
+        .viewer-message-shell .md-content pre {
+            position: relative;
             white-space: pre-wrap;
             word-wrap: break-word;
         }
 
-        /* --- Light Theme Code Block Overrides --- */
-        body.light-theme pre {
-            background-color: rgba(255, 250, 240, 0.85); /* 米白磨砂背景 */
-            color: #333333; /* 深灰色基础文字 */
-            border-color: rgba(0, 0, 0, 0.1);
+        /* Markdown horizontal rule: make --- render as a subtle fading separator */
+        .content-container hr {
+            height: 1px;
+            border: 0;
+            margin: 1.6em auto;
+            background: linear-gradient(
+                90deg,
+                transparent 0%,
+                color-mix(in srgb, var(--viewer-primary-text) 18%, transparent) 18%,
+                color-mix(in srgb, var(--viewer-primary-text) 28%, transparent) 50%,
+                color-mix(in srgb, var(--viewer-primary-text) 18%, transparent) 82%,
+                transparent 100%
+            );
         }
 
-        /* --- Light Theme Syntax Highlighting Overrides --- */
-        body.light-theme pre code.hljs {
-            color: #333333;
-        }
-        body.light-theme pre .hljs-keyword {
-            color: #d73a49; /* Dark Red */
-        }
-        body.light-theme pre .hljs-built_in {
-            color: #6f42c1; /* Dark Purple */
-        }
-        body.light-theme pre .hljs-string {
-            color: #032f62; /* Dark Blue */
-        }
-        body.light-theme pre .hljs-comment {
-            color: #6a737d; /* Grey */
-            font-style: italic;
-        }
-        body.light-theme pre .hljs-number {
-            color: #005cc5; /* Blue */
-        }
-        body.light-theme pre .hljs-title,
-        body.light-theme pre .hljs-class .hljs-title {
-            color: #6f42c1; /* Dark Purple */
-        }
-        body.light-theme pre .hljs-params {
-            color: #24292e; /* Almost black */
-        }
-        body.light-theme pre .hljs-meta {
-            color: #e36209; /* Dark Orange */
+        body.light-theme .content-container hr {
+            background: linear-gradient(
+                90deg,
+                transparent 0%,
+                color-mix(in srgb, var(--viewer-primary-text) 14%, transparent) 18%,
+                color-mix(in srgb, var(--viewer-primary-text) 22%, transparent) 50%,
+                color-mix(in srgb, var(--viewer-primary-text) 14%, transparent) 82%,
+                transparent 100%
+            );
         }
 
         /* Defensive wrapping rules (mirror chat bubble fixes) */
@@ -206,22 +148,6 @@
             word-break: break-word;
             overflow-wrap: anywhere;
             line-break: anywhere;
-        }
-        pre {
-            background-color: var(--viewer-code-bg);
-            color: var(--viewer-code-text);
-            padding: 1em;
-            border-radius: 5px;
-            overflow-x: auto;
-            white-space: pre-wrap;
-            word-wrap: break-word;
-        }
-        code {
-            font-family: var(--font-family-monospace, monospace);
-            background-color: transparent; /* Background for inline code */
-            color: var(--viewer-inline-code-text);
-            padding: 0.2em 0.4em;
-            border-radius: 3px;
         }
         /* Style for the copy button */
         .copy-button {
@@ -327,7 +253,8 @@
         .html-preview-container {
             position: relative;
             width: 100%;
-            height: 85vh; /* 85% of the viewport height */
+            height: min(92vh, 980px); /* 阅读模式：HTML 预览更宽松，尽量提供完整视口 */
+            min-height: 520px;
             margin-top: 10px;
             margin-bottom: 10px;
         }
@@ -336,7 +263,7 @@
             width: 100%;
             height: 100%;
             border: 1px solid var(--viewer-code-bg-hover);
-            border-radius: 5px;
+            border-radius: 8px;
             background-color: #fff; /* Set a default background for the iframe content */
         }
 
@@ -369,7 +296,7 @@
             border-radius: 5px;
             box-shadow: 0 2px 10px rgba(0,0,0,0.2);
             padding: 5px 0;
-            z-index: 1000; /* Ensure it's on top */
+            z-index: 1100; /* Above custom title bar (1000) */
             display: none; /* Hidden by default */
             min-width: 150px;
         }
@@ -401,16 +328,14 @@
                     align-items: center;
                     justify-content: center;
                     padding: 2px 18px; /* Adjusted padding for better width consistency */
-                    background-color: rgba(255, 255, 255, 0.05); /* Frosted glass background */
-                    backdrop-filter: blur(10px);
-                    -webkit-backdrop-filter: blur(10px);
+                    background-color: var(--viewer-code-bg);
                     color: var(--viewer-button-text);
-                    border: 1px solid rgba(255, 255, 255, 0.1);
+                    border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 14%, transparent);
                     border-radius: 6px;
                     cursor: pointer;
-                    transition: background-color 0.3s;
+                    transition: background-color 0.3s, border-color 0.3s;
                     font-size: 14px;
-                    box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+                    box-shadow: 0 2px 6px color-mix(in srgb, var(--viewer-primary-text) 10%, transparent);
                     min-width: 130px; /* Ensure a minimum width for consistency */
                     text-align: center;
                 }
@@ -448,35 +373,35 @@
             border-radius: 8px;
             padding: 15px;
             font-family: var(--font-family-monospace, monospace);
-            font-size: 14px;
+            font-size: 0.92em;
             line-height: 1.6;
             resize: vertical; /* Allow vertical resizing */
         }
-        /* Basic Table Styling for Markdown */
-        table {
-            border-collapse: collapse;
-            width: 100%;
-            margin-bottom: 1em;
-            color: var(--viewer-primary-text); /* Ensure text color is inherited */
-        }
-        th, td {
-            border: 1px solid var(--viewer-code-bg-hover); /* Use a visible border color */
-            padding: 8px;
-            text-align: left;
-        }
-        th {
-            background-color: var(--viewer-code-bg); /* Slight background for headers */
-        }
 
-        /* Style for Mermaid diagrams */
+        /* Mermaid 源码由本地 Pele 渲染，颜色随阅读器主题实时更新。 */
         .mermaid {
+            --pele-bg: var(--viewer-code-bg);
+            --pele-fg: var(--viewer-primary-text);
+            --pele-muted: var(--secondary-text, var(--viewer-primary-text));
+            --pele-line: var(--viewer-primary-text);
+            --pele-border: var(--border-color, var(--viewer-code-bg-hover));
+            --pele-surface: var(--viewer-message-bg-assistant);
+            --pele-surface-alt: var(--viewer-code-bg-hover);
+            --pele-accent: var(--highlight-text);
+            --pele-font: var(--font-family-sans-serif, sans-serif);
+            --pele-font-mono: var(--font-family-monospace, monospace);
             background-color: var(--viewer-code-bg);
             padding: 1em;
             border-radius: 5px;
             margin-bottom: 1em;
-            display: flex; /* 新增：使其内容居中 */
-            justify-content: center; /* 新增：使其内容居中 */
-            align-items: center; /* 新增：使其内容居中 */
+            overflow-x: auto;
+        }
+
+        .pele-diagram > svg {
+            display: block;
+            max-width: 100%;
+            height: auto;
+            margin-inline: auto;
         }
 
         .mermaid-error {
@@ -537,15 +462,13 @@
                     gap: 8px;
                     color: var(--viewer-button-text);
                     padding: 8px 12px; /* Reduced horizontal padding to compensate for width */
-                    background-color: rgba(255, 255, 255, 0.05); /* Frosted glass background */
-                    backdrop-filter: blur(10px);
-                    -webkit-backdrop-filter: blur(10px);
-                    border: 1px solid rgba(255, 255, 255, 0.1);
+                    background-color: var(--viewer-code-bg);
+                    border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 14%, transparent);
                     border-radius: 6px;
                     cursor: pointer;
-                    transition: background-color 0.3s;
+                    transition: background-color 0.3s, border-color 0.3s;
                     font-size: 14px;
-                    box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+                    box-shadow: 0 2px 6px color-mix(in srgb, var(--viewer-primary-text) 10%, transparent);
                     min-width: 130px;
                 }
         .sandbox-toggle-container:hover {
@@ -582,303 +505,99 @@
             transform: translateX(20px);
         }
 
-        /* --- Start: Ported Styles from messageRenderer.css --- */
+        /* --- Start: Viewer-specific overrides for messageRenderer.css --- */
 
-        /* VCP ToolUse Bubble */
-        .vcp-tool-use-bubble {
-            background: linear-gradient(145deg, #3a7bd5 0%, #00d2ff 100%) !important;
-            background-size: 200% 200% !important;
-            animation: vcp-bubble-background-flow-kf 20s ease-in-out infinite;
-            border-radius: 10px !important;
-            padding: 8px 15px 8px 35px !important;
-            color: #ffffff !important;
-            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-            margin-top: 5px !important; /* Add space above the tool bubble */
-            margin-bottom: 10px !important;
-            position: relative;
-            overflow: hidden;
-            line-height: 1.6;
-            display: block !important; /* Block display to show full content */
-            font-family: 'Consolas', 'Monaco', 'Courier New', monospace !important;
-            font-size: 0.95em !important;
-            white-space: pre-wrap;
-            word-break: break-all;
-        }
-        .vcp-tool-use-bubble::before {
-            content: "⚙️";
-            position: absolute;
-            top: 8px;
-            left: 10px;
-            font-size: 14px;
-            color: rgba(255, 255, 255, 0.75);
-            z-index: 2;
-            animation: vcp-icon-rotate 4s linear infinite;
-            transform-origin: center center;
-        }
-        .vcp-tool-use-bubble .vcp-tool-label {
-            font-weight: bold;
-            color: #f1c40f;
-            margin-right: 6px;
-        }
-        .vcp-tool-use-bubble .vcp-tool-name-highlight {
-            background: linear-gradient(90deg, #f1c40f, #ffffff, #00d2ff, #f1c40f) !important;
-            background-size: 300% 100% !important;
-            -webkit-background-clip: text !important;
-            background-clip: text !important;
-            -webkit-text-fill-color: transparent !important;
-            text-fill-color: transparent !important;
-            font-style: normal !important;
-            font-weight: bold !important;
-            padding: 1px 3px !important;
-            border-radius: 4px !important;
-            animation: vcp-toolname-color-flow-kf 4s linear infinite;
-            margin-left: 2px;
+        /* 阅读模式：工具调用块默认折叠，支持单卡点击及右键菜单一键展开/折叠。 */
+        .content-container .vcp-tool-use-bubble {
+            width: 100%;
+            max-width: 100% !important;
+            box-sizing: border-box;
         }
 
-        /* Maid Diary Bubble Redesign */
-        .maid-diary-bubble {
-            background: #fdfaf6 !important;
-            border: 1px solid #eaddd0;
-            border-radius: 8px !important;
-            padding: 12px 18px 15px 48px !important;
-            color: #5d4037 !important;
-            box-shadow: 0 3px 8px rgba(0, 0, 0, 0.08);
+        .content-container .vcp-tool-summary,
+        .content-container .vcp-tool-result-header {
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .content-container .vcp-tool-use-bubble.expanded .vcp-tool-details {
+            max-height: none !important;
+            opacity: 1 !important;
+            overflow: auto !important;
+            font-size: initial !important;
             margin-top: 10px !important;
-            margin-bottom: 12px !important;
-            position: relative;
+            content-visibility: visible !important;
+        }
+
+        .content-container .vcp-tool-use-bubble:not(.expanded) .vcp-tool-details {
+            display: none !important;
+        }
+
+        .content-container .vcp-tool-result-bubble:not(.expanded) .vcp-tool-result-collapsible-content,
+        .content-container .vcp-tool-result-bubble:not(.expanded) .vcp-tool-result-body {
+            display: none !important;
+        }
+
+        /*
+         * 工具参数的 pre 仅用于保留原始排版，不应再次套用阅读器的通用
+         * 代码块背景、边框与内边距。组件皮肤由 messageRenderer.css 统一维护。
+         */
+        .content-container .vcp-tool-details > pre {
+            margin: 0 !important;
+            padding: 10px !important;
+            border: 0 !important;
+            border-radius: 0 !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            color: inherit !important;
             overflow: visible;
-            line-height: 1.7;
-            display: block !important;
-            font-family: 'Georgia', 'Times New Roman', serif !important;
-            font-size: 1em !important;
-        }
-        .maid-diary-bubble::before {
-            content: "✒️";
-            position: absolute;
-            top: 14px;
-            left: 16px;
-            font-size: 22px;
-            opacity: 0.6;
-            z-index: 2;
-            transform: rotate(-15deg);
-            animation: none !important;
-        }
-        .diary-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: baseline;
-            border-bottom: 1px solid #d7ccc8;
-            padding-bottom: 6px;
-            margin-bottom: 10px;
-        }
-        .diary-title {
-            font-weight: bold;
-            font-size: 1.1em;
-            color: #6d4c41;
-        }
-        .diary-date {
             font-size: 0.85em;
-            color: #a1887f;
-            font-style: italic;
+            line-height: 1.5;
         }
-        .diary-maid-info {
-            margin-bottom: 12px;
-            font-size: 0.9em;
-            color: #8d6e63;
-        }
-        .diary-maid-label {
-            font-weight: bold;
-        }
-        .diary-maid-name {
-            font-style: italic;
-            color: #a1887f;
-            background: rgba(161, 136, 127, 0.08);
-            padding: 1px 5px;
-            border-radius: 4px;
-        }
-        .diary-content {
-            font-size: 0.95em;
-            color: #4e342e;
-            white-space: pre-wrap;
-            word-break: break-word;
-        }
-        /* --- Maid Diary Dark Theme Overrides --- */
-        body:not(.light-theme) .maid-diary-bubble {
-            background: #2c2a3a !important; /* A deep, slightly magical purple-gray */
-            border-color: #4a485f;
-            color: #d8d2c9 !important; /* A soft, parchment-like off-white */
-            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+        .content-container .vcp-tool-result-bubble.expanded .vcp-tool-result-collapsible-content {
+            max-height: min(70vh, 720px);
+            opacity: 1;
+            margin-top: 10px;
+            content-visibility: visible;
         }
 
-        body:not(.light-theme) .diary-header {
-            border-bottom-color: #4a485f;
+        .content-container .vcp-tool-result-markdown-content {
+            max-height: none;
         }
 
-        body:not(.light-theme) .diary-title {
-            color: #ffb74d; /* A warm, golden-orange for the title */
+        .content-container .vcp-tool-call-summary-bubble,
+        .content-container .vcp-thought-chain-bubble,
+        .content-container .vcp-role-divider,
+        .content-container .vcp-desktop-push-placeholder {
+            max-width: 100%;
         }
 
-        body:not(.light-theme) .diary-date {
-            color: #a0a0b0; /* A muted gray for secondary info */
+        /* 工具与日记组件的视觉样式统一由 messageRenderer.css 提供。 */
+        .content-container .vcp-tool-result-bubble {
+            max-width: 100%;
         }
 
-        body:not(.light-theme) .diary-maid-info {
-            color: #b0bec5;
-        }
-
-        body:not(.light-theme) .diary-maid-name {
-            color: #ffcc80; /* Lighter shade of the title color */
-            background: rgba(255, 183, 77, 0.1);
-        }
-
-        body:not(.light-theme) .diary-content {
-            color: #c5c8c6; /* A clear, readable light gray for the main content */
-        }
-
-        /* Keyframes needed for animations */
-        @keyframes vcp-bubble-background-flow-kf {
-            0% { background-position: 0% 50%; }
-            50% { background-position: 100% 50%; }
-            100% { background-position: 0% 50%; }
-        }
-        @keyframes vcp-icon-rotate {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
-        @keyframes vcp-toolname-color-flow-kf {
-            0% { background-position: 0% 50%; }
-            50% { background-position: 150% 50%; }
-            100% { background-position: 0% 50%; }
-        }
-        /* --- End: Ported Styles --- */
-
-        /* --- VCP Tool Result Bubble --- */
-        .vcp-tool-result-bubble {
-            display: block !important;
-            background: var(--tool-result-bg, linear-gradient(145deg, #f4f6f8, #e8eaf0)) !important;
-            border-radius: 10px !important;
-            border: 1px solid var(--tool-result-border-color, rgba(0, 0, 0, 0.1));
-            padding: 12px 18px !important;
-            color: var(--tool-result-text-color, #333) !important;
-            box-shadow: var(--tool-result-shadow, 0 4px 12px rgba(0, 0, 0, 0.1));
-            margin-top: 10px !important;
-            margin-bottom: 12px !important;
-            position: relative;
-            font-family: 'Segoe UI', 'Roboto', sans-serif !important;
-            font-size: 0.95em !important;
-            line-height: 1.6;
-            width: fit-content;
-            max-width: 95%;
-            transition: background 0.3s, color 0.3s, border-color 0.3s, box-shadow 0.3s;
-        }
-        .vcp-tool-result-bubble::before {
-            content: "📊";
-            position: absolute;
-            top: 12px;
-            left: 15px;
-            font-size: 16px;
-            opacity: 0.7;
-        }
-        .vcp-tool-result-header {
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 8px;
-            padding-left: 28px; /* Space for the icon */
-            border-bottom: 1px solid var(--tool-result-header-border-color, rgba(0, 0, 0, 0.1));
-            padding-bottom: 8px;
-            margin-bottom: 10px;
-        }
-        .vcp-tool-result-label {
-            font-weight: bold;
-            color: #4caf50;
-            font-size: 1.05em;
-        }
-        .vcp-tool-result-name {
-            font-weight: bold;
-            color: var(--tool-result-name-color, #0277bd);
-            background-color: var(--tool-result-name-bg, rgba(2, 119, 189, 0.1));
-            padding: 2px 6px;
-            border-radius: 4px;
-        }
-        .vcp-tool-result-status {
-            font-weight: bold;
-            padding: 2px 6px;
-            border-radius: 4px;
-            font-size: 0.9em;
-        }
         .vcp-tool-result-status.status-success {
             color: #1b5e20;
             background-color: rgba(76, 175, 80, 0.15);
         }
-        body:not(.light-theme) .vcp-tool-result-status.status-success {
+
+        body[data-vcp-theme="dark"] .vcp-tool-result-status.status-success {
             color: #c8e6c9;
             background-color: rgba(76, 175, 80, 0.2);
         }
+
         .vcp-tool-result-status.status-failure {
             color: #b71c1c;
             background-color: rgba(211, 47, 47, 0.15);
         }
-        body:not(.light-theme) .vcp-tool-result-status.status-failure {
+
+        body[data-vcp-theme="dark"] .vcp-tool-result-status.status-failure {
             color: #ffcdd2;
             background-color: rgba(211, 47, 47, 0.2);
         }
-        .vcp-tool-result-details {
-            padding-left: 28px;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-        }
-        .vcp-tool-result-item {
-            display: flex;
-            flex-direction: row;
-            align-items: flex-start;
-        }
-        .vcp-tool-result-item-key {
-            font-weight: bold;
-            color: var(--tool-result-item-key-color, #546e7a);
-            margin-right: 8px;
-            white-space: nowrap;
-        }
-        .vcp-tool-result-item-value {
-            color: var(--tool-result-item-value-color, #263238);
-            word-break: break-all;
-        }
-        .vcp-tool-result-item-value a {
-            color: var(--tool-result-item-link-color, #1976d2) !important;
-            text-decoration: underline !important;
-        }
-        .vcp-tool-result-item-value strong {
-            color: var(--tool-result-item-strong-color, #b8860b);
-            font-weight: bold;
-        }
-        .vcp-tool-result-image {
-            max-width: 100%;
-            max-height: 250px;
-            border-radius: 6px;
-            margin-top: 5px;
-            border: 2px solid var(--tool-result-border-color, rgba(0, 0, 0, 0.1));
-            cursor: pointer;
-            transition: transform 0.2s ease;
-        }
-        .vcp-tool-result-image:hover {
-            transform: scale(1.05);
-        }
-        .vcp-tool-result-footer {
-            margin-top: 10px;
-            padding-top: 8px;
-            border-top: 1px solid var(--tool-result-header-border-color, rgba(0, 0, 0, 0.1));
-            font-size: 0.9em;
-            color: var(--tool-result-footer-color, #78909c);
-        }
-        .vcp-tool-result-footer pre {
-            margin: 0;
-            padding: 0;
-            white-space: pre-wrap;
-            word-break: break-word;
-            font-family: inherit;
-            background: none;
-        }
+
+        /* --- End: Viewer-specific overrides --- */
 
        /* --- Custom Title Bar --- */
        #custom-title-bar {
@@ -891,7 +610,9 @@
            justify-content: space-between;
            align-items: center;
            padding: 0 10px 0 20px;
-           background-color: transparent;
+           background-color: color-mix(in srgb, var(--primary-bg) 88%, transparent);
+           backdrop-filter: blur(8px);
+           border-bottom: 1px solid color-mix(in srgb, var(--viewer-primary-text) 10%, transparent);
            z-index: 1000;
            -webkit-app-region: drag;
            user-select: none;
@@ -940,6 +661,311 @@
            background-color: #e81123;
            color: white;
        }
+
+       /* --- Reading Mode Header, Nav & Read-Only Attachments --- */
+       .viewer-message-header[hidden],
+       .viewer-attachments[hidden],
+       .viewer-nav-error[hidden] {
+           display: none;
+       }
+       .viewer-message-header {
+           display: flex;
+           align-items: center;
+           justify-content: space-between;
+           gap: 12px;
+           padding: 10px 14px;
+           margin-bottom: 10px;
+           border-radius: 10px;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 12%, transparent);
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 88%, transparent);
+           box-sizing: border-box;
+       }
+       .viewer-speaker-info {
+           display: flex;
+           align-items: center;
+           gap: 10px;
+           min-width: 0;
+           flex: 1 1 auto;
+       }
+       .viewer-speaker-avatar {
+           width: 32px;
+           height: 32px;
+           border-radius: 50%;
+           object-fit: cover;
+           flex-shrink: 0;
+           background-color: var(--viewer-code-bg-hover);
+       }
+       .viewer-speaker-meta {
+           display: flex;
+           align-items: center;
+           flex-wrap: wrap;
+           gap: 4px 8px;
+           min-width: 0;
+           flex: 1 1 auto;
+       }
+       .viewer-speaker-primary {
+           display: flex;
+           align-items: baseline;
+           flex-wrap: nowrap;
+           gap: 6px;
+           min-width: 0;
+           max-width: 100%;
+           flex: 0 1 auto;
+       }
+       .viewer-speaker-name {
+           font-weight: 600;
+           color: var(--viewer-primary-text);
+           flex: 0 1 auto;
+           min-width: 0;
+           overflow: hidden;
+           text-overflow: ellipsis;
+           white-space: nowrap;
+       }
+       .viewer-floor-badge {
+           font-family: var(--vcp-chat-code-font-family, var(--font-family-monospace, monospace));
+           font-size: 12px;
+           color: var(--viewer-primary-text);
+           padding: 1px 6px;
+           border-radius: 6px;
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 7%, transparent);
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 16%, transparent);
+           flex-shrink: 0;
+           white-space: nowrap;
+           transition: background-color 0.15s ease, border-color 0.15s ease;
+       }
+       .viewer-floor-badge.is-jumpable {
+           cursor: pointer;
+       }
+       .viewer-floor-badge.is-jumpable:hover,
+       .viewer-floor-badge.is-jumpable:focus-visible {
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 14%, transparent);
+           border-color: color-mix(in srgb, var(--viewer-primary-text) 28%, transparent);
+           outline: none;
+       }
+       .viewer-floor-jump[hidden] {
+           display: none;
+       }
+       .viewer-floor-jump {
+           display: inline-flex;
+           align-items: center;
+           gap: 2px;
+           font-family: var(--vcp-chat-code-font-family, var(--font-family-monospace, monospace));
+           font-size: 12px;
+           color: var(--viewer-primary-text);
+           padding: 1px 6px;
+           border-radius: 6px;
+           background-color: var(--viewer-code-bg);
+           border: 1px solid var(--highlight-text, var(--viewer-inline-code-text, currentColor));
+           flex-shrink: 0;
+       }
+       .viewer-floor-jump-prefix {
+           opacity: 0.7;
+           user-select: none;
+       }
+       .viewer-floor-jump-input {
+           width: 52px;
+           padding: 0;
+           margin: 0;
+           border: none;
+           background: transparent;
+           color: var(--viewer-primary-text);
+           font: inherit;
+           outline: none;
+       }
+       .viewer-header-notice {
+           font-size: 12px;
+           color: var(--viewer-primary-text);
+           padding: 1px 8px;
+           border-radius: 999px;
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 7%, transparent);
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 18%, transparent);
+           flex-shrink: 0;
+           max-width: 100%;
+       }
+       .viewer-side-nav-btn[hidden] {
+           display: none;
+       }
+       .viewer-side-nav-btn {
+           position: fixed;
+           top: 50%;
+           transform: translateY(-50%);
+           z-index: 900;
+           width: 42px;
+           height: 42px;
+           padding: 0;
+           border-radius: 50%;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 16%, transparent);
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 78%, transparent);
+           backdrop-filter: blur(8px);
+           -webkit-backdrop-filter: blur(8px);
+           color: var(--viewer-button-text);
+           box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+           display: inline-flex;
+           align-items: center;
+           justify-content: center;
+           cursor: pointer;
+           opacity: 0.62;
+           transition: opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+       }
+       .viewer-side-nav-btn svg {
+           width: 20px;
+           height: 20px;
+           display: block;
+           pointer-events: none;
+       }
+       .viewer-side-nav-prev {
+           left: 14px;
+       }
+       .viewer-side-nav-next {
+           right: 20px;
+       }
+       .viewer-side-nav-btn:hover:not(:disabled),
+       .viewer-side-nav-btn:focus-visible:not(:disabled) {
+           opacity: 1;
+           background-color: var(--viewer-code-bg-hover);
+           border-color: color-mix(in srgb, var(--viewer-primary-text) 28%, transparent);
+           box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+           transform: translateY(-50%) scale(1.06);
+           outline: none;
+       }
+       .viewer-side-nav-btn:active:not(:disabled) {
+           transform: translateY(-50%) scale(0.96);
+       }
+       .viewer-side-nav-btn:disabled {
+           opacity: 0.2;
+           cursor: not-allowed;
+           box-shadow: none;
+       }
+       @media (max-width: 640px) {
+           .viewer-side-nav-btn {
+               width: 34px;
+               height: 34px;
+           }
+           .viewer-side-nav-btn svg {
+               width: 16px;
+               height: 16px;
+           }
+           .viewer-side-nav-prev {
+               left: 8px;
+           }
+           .viewer-side-nav-next {
+               right: 12px;
+           }
+       }
+       .viewer-nav-error {
+           margin: 0 0 10px;
+           padding: 8px 12px;
+           border-radius: 8px;
+           font-size: 12px;
+           color: #b71c1c;
+           background-color: rgba(211, 47, 47, 0.12);
+           border: 1px solid rgba(211, 47, 47, 0.28);
+       }
+       body:not(.light-theme) .viewer-nav-error {
+           color: #ffcdd2;
+           background-color: rgba(211, 47, 47, 0.2);
+       }
+       .viewer-attachments {
+           display: flex;
+           flex-wrap: wrap;
+           gap: 10px;
+           margin-top: 12px;
+           padding: 12px 14px;
+           border-radius: 10px;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 10%, transparent);
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 72%, transparent);
+           box-sizing: border-box;
+       }
+       .viewer-attachment-image-btn {
+           padding: 0;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 14%, transparent);
+           border-radius: 8px;
+           overflow: hidden;
+           background: transparent;
+           cursor: pointer;
+           max-width: min(240px, 100%);
+           display: inline-flex;
+       }
+       .viewer-attachment-image-btn img {
+           display: block;
+           max-width: 100%;
+           max-height: 180px;
+           object-fit: cover;
+       }
+       .viewer-attachment-media {
+           max-width: 100%;
+           border-radius: 8px;
+       }
+       .viewer-attachment-chip {
+           display: inline-flex;
+           align-items: center;
+           gap: 8px;
+           max-width: min(320px, 100%);
+           min-width: 0;
+           padding: 7px 12px;
+           border-radius: 10px;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 18%, transparent);
+           background-color: var(--viewer-code-bg);
+           color: var(--viewer-primary-text);
+           font-size: 13px;
+           cursor: pointer;
+           box-sizing: border-box;
+           text-align: left;
+       }
+       .viewer-attachment-chip:hover:not(:disabled) {
+           background-color: var(--viewer-code-bg-hover);
+       }
+       .viewer-attachment-chip:disabled {
+           border-style: dashed;
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 85%, var(--viewer-bg-color));
+           cursor: default;
+       }
+       .viewer-attachment-name {
+           min-width: 0;
+           overflow: hidden;
+           text-overflow: ellipsis;
+           white-space: nowrap;
+       }
+       .viewer-attachment-badge {
+           font-size: 11px;
+           padding: 1px 6px;
+           border-radius: 999px;
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 8%, transparent);
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 18%, transparent);
+           color: var(--viewer-primary-text);
+           flex-shrink: 0;
+       }
+       .viewer-message-shell .vcp-context-checkpoint-body {
+           max-height: none;
+           overflow: visible;
+       }
+       .global-action-button:disabled {
+           opacity: 0.45;
+           cursor: not-allowed;
+       }
+
+       /* --- Embedded mode (inside Scriptorium) --- */
+       html.embedded-mode body {
+           padding: 18px 24px 56px 24px;
+       }
+       html.embedded-mode .viewer-message-shell {
+           margin-top: 0;
+           font-size: inherit;
+           zoom: var(--scriptorium-embedded-zoom, 1);
+       }
+       html.embedded-mode #custom-title-bar,
+       html.embedded-mode .viewer-side-nav-btn,
+       html.embedded-mode .viewer-message-header,
+       html.embedded-mode .viewer-attachments,
+       html.embedded-mode .viewer-nav-error,
+       html.embedded-mode .global-actions-container,
+       html.embedded-mode #contextMenuCut,
+       html.embedded-mode #contextMenuDelete,
+       html.embedded-mode #contextMenuEditAll,
+       html.embedded-mode #contextMenuShareScreenshot,
+       html.embedded-mode #contextMenuShareNote {
+           display: none !important;
+       }
     </style>
 </head>
 <body>
@@ -960,13 +986,40 @@
            </button>
        </div>
    </div>
-    <div class="content-container" id="textContent">
-        <!-- 文本内容将在这里被渲染 -->
+    <button type="button" class="viewer-side-nav-btn viewer-side-nav-prev" id="viewerPrevFloorBtn" title="上一楼层 (←)" aria-label="上一楼层" hidden disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+    </button>
+    <button type="button" class="viewer-side-nav-btn viewer-side-nav-next" id="viewerNextFloorBtn" title="下一楼层 (→)" aria-label="下一楼层" hidden disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+    </button>
+    <div class="message-item assistant viewer-message-shell">
+        <div class="viewer-message-header" id="viewerMessageHeader" hidden>
+            <div class="viewer-speaker-info">
+                <img class="viewer-speaker-avatar" id="viewerSpeakerAvatar" src="../assets/default_avatar.png" alt="">
+                <div class="viewer-speaker-meta">
+                    <div class="viewer-speaker-primary">
+                        <span class="viewer-speaker-name" id="viewerSpeakerName"></span>
+                        <span class="viewer-floor-badge" id="viewerFloorBadge" hidden></span>
+                        <span class="viewer-floor-jump" id="viewerFloorJump" hidden>
+                            <span class="viewer-floor-jump-prefix">#</span>
+                            <input type="text" inputmode="numeric" class="viewer-floor-jump-input" id="viewerFloorJumpInput" placeholder="楼层" aria-label="跳转到指定楼层" autocomplete="off">
+                        </span>
+                    </div>
+                    <span class="viewer-header-notice" id="viewerHeaderNotice" hidden></span>
+                </div>
+            </div>
+        </div>
+        <div class="viewer-nav-error" id="viewerNavError" hidden></div>
+        <div class="content-container md-content" id="textContent">
+            <!-- 文本内容将在这里被渲染 -->
+        </div>
+        <div class="viewer-attachments" id="viewerAttachments" hidden></div>
     </div>
     <div id="customContextMenu" class="custom-context-menu">
         <button id="contextMenuCopy">复制</button>
         <button id="contextMenuCut">剪切</button>
         <button id="contextMenuDelete">删除</button>
+        <button id="contextMenuToggleTools" style="display: none;">折叠全部工具</button>
         <button id="contextMenuEditAll" style="display: none;">编辑全文</button>
         <button id="contextMenuCopyAll" style="display: none;">复制全文</button>
         <button id="contextMenuShareScreenshot" style="display: none;">分享截图</button>
@@ -988,12 +1041,20 @@
         </div>
     </div>
     <div class="force-spacer">&nbsp;</div>
-    <script src="../vendor/mermaid.min.js"></script>
+    <!-- 阅读器试用 Pele 1.9.0；其他页面继续使用 Mermaid。 -->
+    <script src="../vendor/pele.global.js"></script>
     <script src="../vendor/marked.min.js"></script>
+    <script src="../vendor/purify.min.js"></script>
     <script src="../vendor/highlight.min.js"></script>
-    <script src="../vendor/html2canvas.min.js"></script>
+    <script src="./renderer/hljsMarkdownLanguage.js"></script>
+    <!-- modern-screenshot 是 ESM 模块，由 text-viewer.js 中通过 import 加载，这里不需要再用 <script> 引入 -->
     <!-- draw.io viewer for embedding diagrams -->
     <script src="https://app.diagrams.net/js/viewer.min.js"></script>
+    <!-- 外观引擎与图标适配器（供工具摘要大屏查看器复用） -->
+    <script src="../node_modules/lucide/dist/umd/lucide.min.js"></script>
+    <script src="ui-system/lucide-adapter.js"></script>
+    <script src="ui-system/appearance-engine.js"></script>
+    <script type="module" src="renderer/pretext-bridge.js"></script>
     <script type="module" src="text-viewer.js"></script>
 </body>
 </html>
